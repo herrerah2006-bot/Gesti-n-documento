@@ -48,7 +48,7 @@
         const rol = obtenerRolActual() || "sin rol";
 
         const isBusqueda = path.includes("busqueda.html");
-        const isIndex = path.includes("index.html") || path.endsWith("/") || path.endsWith("gestordocumental/");
+        const isIndex = path.includes("inicio.html") || path.includes("index.html") || path.endsWith("/") || path.endsWith("gestordocumental/");
         const isReporte = path.includes("reporte.html");
         const isControlTiempos = path.includes("control-tiempos.html");
 
@@ -70,7 +70,7 @@
                 
                 <a href="busqueda.html" id="menuBusqueda" class="block px-2 py-1.5 rounded transition-colors ${isBusqueda ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Búsqueda</a>
                 
-                <a href="index.html" id="menuIndexamiento" class="block px-2 py-1.5 rounded transition-colors ${isIndex ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Indexamiento</a>
+                <a href="inicio.html" id="menuIndexamiento" class="block px-2 py-1.5 rounded transition-colors ${isIndex ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Indexamiento</a>
                 
                 <a href="reporte.html" id="menuReportes" class="block px-2 py-1.5 rounded transition-colors ${isReporte ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Reportes</a>
                 

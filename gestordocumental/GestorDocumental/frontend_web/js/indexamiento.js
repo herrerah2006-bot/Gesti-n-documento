@@ -3,7 +3,12 @@ const totalPaginas = 6;
 let listaDeArchivos = [];
 let ultimoNombreArchivo = "";
 
+const URL_BACKEND_EXTERNO = "https://basics-suitable-alert-intersection.trycloudflare.com";
+
 function obtenerUrlBaseBackend() {
+    if (URL_BACKEND_EXTERNO.trim()) {
+        return URL_BACKEND_EXTERNO.trim().replace(/\/+$/, "");
+    }
     if (window.location.protocol === "http:" || window.location.protocol === "https:") {
         return window.location.origin;
     }

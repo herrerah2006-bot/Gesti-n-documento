@@ -1,85 +1,26 @@
-const GOOGLE_API_KEY = "AIzaSyByZSeffuMjgI2kLaQGVQrQHzOFhxUau2A";
-const GOOGLE_CLIENT_ID = "277525506274-qhiqvljni090rt2hkr9hg1810m02g3rv.apps.googleusercontent.com";
-const DRIVE_SCOPES = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email";
-const CUENTA_DRIVE_PERMITIDA = "ygx890@gmail.com";
+const CARPETA_RAIZ_DRIVE_ID = "1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn";
+const URL_BACKEND_DRIVE = "https://car-shed-diamond-brook.trycloudflare.com";
 
-let googleAccessToken = null;
-let tokenClient = null;
-let gsiCargado = false;
-
-let carpetaActualId = "root";
+let carpetaActualId = CARPETA_RAIZ_DRIVE_ID;
 let historialCarpetas = [];
 let seleccionadosModal = new Map();
 
-function crearTokenClient() {
-    if (!window.google || !google.accounts) return false;
-
-    tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: GOOGLE_CLIENT_ID,
-        scope: DRIVE_SCOPES,
-        callback: async (resp) => {
-            if (resp.error || !resp.access_token) {
-                alert("Error de autenticación con Google Drive.");
-                return;
-            }
-
-            const correoAutorizado = await validarCuentaDrivePermitida(resp.access_token);
-            if (!correoAutorizado) {
-                googleAccessToken = null;
-                alert(`Acceso denegado: solo se permite la cuenta de Drive ${CUENTA_DRIVE_PERMITIDA}.`);
-                return;
-            }
-
-            googleAccessToken = resp.access_token;
-            abrirSelectorDrive();
-        }
-    });
-
-    gsiCargado = true;
-    return true;
-}
-
-async function validarCuentaDrivePermitida(token) {
-    try {
-        const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-            headers: { Authorization: `Bearer ${token}` }
-        });
-        if (!res.ok) return false;
-        const perfil = await res.json();
-        const correo = (perfil.email || "").trim().toLowerCase();
-        return correo === CUENTA_DRIVE_PERMITIDA.toLowerCase();
-    } catch (e) {
-        console.error("Error verificando cuenta de Google:", e);
-        return false;
+function obtenerBaseBackendDrive() {
+    if (URL_BACKEND_DRIVE.trim()) {
+        return URL_BACKEND_DRIVE.trim().replace(/\/+$/, "");
     }
+    if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+        return "http://localhost:3000";
+    }
+    return window.location.origin;
 }
-
-window.addEventListener("load", () => {
-    crearTokenClient();
-});
 
 function iniciarImportacionDrive() {
-    if (!tokenClient) {
-        crearTokenClient();
-    }
-
-    if (!gsiCargado || !tokenClient) {
-        alert("Los servicios de Google aún están cargando. Intenta en unos segundos.");
-        return;
-    }
-
-    if (!googleAccessToken) {
-        tokenClient.requestAccessToken({
-            prompt: "",
-            login_hint: CUENTA_DRIVE_PERMITIDA
-        });
-    } else {
-        abrirSelectorDrive();
-    }
+    abrirSelectorDrive();
 }
 
 function abrirSelectorDrive() {
-    carpetaActualId = "root";
+    carpetaActualId = CARPETA_RAIZ_DRIVE_ID;
     historialCarpetas = [];
     seleccionadosModal.clear();
 
@@ -93,7 +34,7 @@ function abrirSelectorDrive() {
                 <div class="flex items-center justify-between px-4 py-2.5 border-b bg-slate-50">
                     <div>
                         <div class="font-bold text-slate-800 text-sm">Google Drive (PDFs y Carpetas)</div>
-                        <div id="rutaCarpetaDrive" class="text-[11px] text-gray-500">Mi unidad — ${CUENTA_DRIVE_PERMITIDA}</div>
+                        <div id="rutaCarpetaDrive" class="text-[11px] text-gray-500">Carpeta compartida</div>
                     </div>
                     <button id="cerrarModalDrive" type="button" class="text-gray-400 hover:text-gray-700 text-sm cursor-pointer">✕</button>
                 </div>
@@ -123,7 +64,7 @@ function abrirSelectorDrive() {
     }
 
     modal.classList.remove("hidden");
-    cargarContenidoCarpetaDrive(carpetaActualId, "Mi unidad");
+    cargarContenidoCarpetaDrive(carpetaActualId, "Carpeta compartida");
 }
 
 function cerrarModalDrive() {
@@ -133,83 +74,82 @@ function cerrarModalDrive() {
 
 async function cargarContenidoCarpetaDrive(folderId, nombreCarpeta) {
     carpetaActualId = folderId;
-    document.getElementById("rutaCarpetaDrive").textContent = `${nombreCarpeta} (${CUENTA_DRIVE_PERMITIDA})`;
+    document.getElementById("rutaCarpetaDrive").textContent = nombreCarpeta;
     document.getElementById("btnVolverCarpetaDrive").disabled = historialCarpetas.length === 0;
 
     const contenedor = document.getElementById("listaItemsDrive");
     contenedor.innerHTML = `<div class="p-4 text-center text-gray-500">Cargando elementos de Drive...</div>`;
 
-    const q = encodeURIComponent(
-        `'${folderId}' in parents and trashed = false and (mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/pdf')`
-    );
-    const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType)&orderBy=folder,name&pageSize=100`;
+    try {
+        const base = obtenerBaseBackendDrive();
+        const resp = await fetch(`${base}/api/drive/listar?folderId=${encodeURIComponent(folderId)}`);
 
-    const resp = await fetch(url, {
-        headers: { Authorization: `Bearer ${googleAccessToken}` }
-    });
-
-    if (!resp.ok) {
-        contenedor.innerHTML = `<div class="p-4 text-center text-red-600">No se pudo leer Google Drive.</div>`;
-        return;
-    }
-
-    const data = await resp.json();
-    const items = data.files || [];
-
-    if (items.length === 0) {
-        contenedor.innerHTML = `<div class="p-6 text-center text-gray-400">No hay carpetas ni PDFs aquí.</div>`;
-        return;
-    }
-
-    contenedor.innerHTML = "";
-    items.forEach(item => {
-        const esCarpeta = item.mimeType === "application/vnd.google-apps.folder";
-        const fila = document.createElement("div");
-        fila.className = "flex items-center justify-between px-4 py-2 hover:bg-slate-50 gap-2";
-
-        const izq = document.createElement("div");
-        izq.className = "flex items-center gap-2 min-w-0 flex-1";
-
-        const check = document.createElement("input");
-        check.type = "checkbox";
-        check.checked = seleccionadosModal.has(item.id);
-        check.className = "cursor-pointer";
-        check.onchange = () => {
-            if (check.checked) {
-                seleccionadosModal.set(item.id, item);
-            } else {
-                seleccionadosModal.delete(item.id);
-            }
-            actualizarContadorDrive();
-        };
-
-        const nombre = document.createElement("span");
-        nombre.className = "truncate text-slate-800";
-        nombre.textContent = `${esCarpeta ? "📁" : "📄"} ${item.name}`;
-
-        izq.appendChild(check);
-        izq.appendChild(nombre);
-        fila.appendChild(izq);
-
-        if (esCarpeta) {
-            const btnAbrir = document.createElement("button");
-            btnAbrir.type = "button";
-            btnAbrir.className = "text-blue-600 hover:underline text-[11px] shrink-0 cursor-pointer";
-            btnAbrir.textContent = "Abrir →";
-            btnAbrir.onclick = () => {
-                historialCarpetas.push({
-                    id: carpetaActualId,
-                    nombre: nombreCarpeta
-                });
-                cargarContenidoCarpetaDrive(item.id, `${nombreCarpeta} / ${item.name}`);
-            };
-            fila.appendChild(btnAbrir);
+        if (!resp.ok) {
+            contenedor.innerHTML = `<div class="p-4 text-center text-red-600">No se pudo leer Google Drive desde el servidor.</div>`;
+            return;
         }
 
-        contenedor.appendChild(fila);
-    });
+        const data = await resp.json();
+        const items = data.files || data.items || [];
 
-    actualizarContadorDrive();
+        if (items.length === 0) {
+            contenedor.innerHTML = `<div class="p-6 text-center text-gray-400">No hay carpetas ni PDFs aquí.</div>`;
+            return;
+        }
+
+        contenedor.innerHTML = "";
+        items.forEach(item => {
+            const esCarpeta = item.mimeType === "application/vnd.google-apps.folder";
+            const fila = document.createElement("div");
+            fila.className = "flex items-center justify-between px-4 py-2 hover:bg-slate-50 gap-2";
+
+            const izq = document.createElement("div");
+            izq.className = "flex items-center gap-2 min-w-0 flex-1";
+
+            const check = document.createElement("input");
+            check.type = "checkbox";
+            check.checked = seleccionadosModal.has(item.id);
+            check.className = "cursor-pointer";
+            check.onchange = () => {
+                if (check.checked) {
+                    seleccionadosModal.set(item.id, item);
+                } else {
+                    seleccionadosModal.delete(item.id);
+                }
+                actualizarContadorDrive();
+            };
+
+            const nombre = document.createElement("span");
+            nombre.className = "truncate text-slate-800";
+            nombre.textContent = `${esCarpeta ? "📁" : "📄"} ${item.name}`;
+
+            izq.appendChild(check);
+            izq.appendChild(nombre);
+            fila.appendChild(izq);
+
+            if (esCarpeta) {
+                const btnAbrir = document.createElement("button");
+                btnAbrir.type = "button";
+                btnAbrir.className = "text-blue-600 hover:underline text-[11px] shrink-0 cursor-pointer";
+                btnAbrir.textContent = "Abrir →";
+                btnAbrir.onclick = () => {
+                    historialCarpetas.push({
+                        id: carpetaActualId,
+                        nombre: nombreCarpeta
+                    });
+                    cargarContenidoCarpetaDrive(item.id, `${nombreCarpeta} / ${item.name}`);
+                };
+                fila.appendChild(btnAbrir);
+            }
+
+            contenedor.appendChild(fila);
+        });
+
+        actualizarContadorDrive();
+    } catch (err) {
+        console.error("Error al consultar Drive en backend:", err);
+        contenedor.innerHTML = `<div class="p-4 text-center text-red-600">Error de conexión con el servidor.</div>`;
+    }
 }
 
 function volverCarpetaDrive() {
@@ -248,11 +188,11 @@ async function importarSeleccionModalDrive() {
         return;
     }
 
+    const base = obtenerBaseBackendDrive();
     const archivosConvertidos = [];
+
     for (const pdfMeta of listaFinalPdfs) {
-        const resp = await fetch(`https://www.googleapis.com/drive/v3/files/${pdfMeta.id}?alt=media`, {
-            headers: { Authorization: `Bearer ${googleAccessToken}` }
-        });
+        const resp = await fetch(`${base}/api/drive/archivo/${encodeURIComponent(pdfMeta.id)}`);
         if (!resp.ok) continue;
         const blob = await resp.blob();
         archivosConvertidos.push(new File([blob], pdfMeta.name, { type: "application/pdf" }));
@@ -269,12 +209,14 @@ async function importarSeleccionModalDrive() {
 }
 
 async function listarPdfsEnCarpeta(folderId) {
-    const query = encodeURIComponent(`'${folderId}' in parents and mimeType = 'application/pdf' and trashed = false`);
-    const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=files(id,name)&pageSize=100`;
-    const resp = await fetch(url, {
-        headers: { Authorization: `Bearer ${googleAccessToken}` }
-    });
-    if (!resp.ok) return [];
-    const json = await resp.json();
-    return json.files || [];
+    try {
+        const base = obtenerBaseBackendDrive();
+        const resp = await fetch(`${base}/api/drive/pdfs?folderId=${encodeURIComponent(folderId)}`);
+        if (!resp.ok) return [];
+        const json = await resp.json();
+        return json.files || json.pdfs || [];
+    } catch (err) {
+        console.error("Error al listar PDFs en carpeta:", err);
+        return [];
+    }
 }

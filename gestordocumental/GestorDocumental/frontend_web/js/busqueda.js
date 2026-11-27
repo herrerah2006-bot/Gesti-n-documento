@@ -8,8 +8,10 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!tbody) return;
 
     const INTERVALO_MS = 5000;
+    const URL_BACKEND_EXTERNO = "https://basics-suitable-alert-intersection.trycloudflare.com";
     // Ajusta estas rutas GET si tu ServidorWeb usa otro endpoint para listar contratos/documentos
     const RUTAS_GET_CONTRATOS = [
+        "/api/clientes",
         "/api/contratos",
         "/api/documentos",
         "/api/indexamiento"
@@ -20,6 +22,9 @@ document.addEventListener("DOMContentLoaded", () => {
     let consultando = false;
 
     function obtenerUrlBaseBackend() {
+        if (URL_BACKEND_EXTERNO.trim()) {
+            return URL_BACKEND_EXTERNO.trim().replace(/\/+$/, "");
+        }
         if (window.location.protocol === "http:" || window.location.protocol === "https:") {
             return window.location.origin;
         }
