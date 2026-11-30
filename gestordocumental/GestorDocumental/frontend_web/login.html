@@ -5,13 +5,47 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Centro de Gestión Documental - Iniciar Sesión</title>
+    <link rel="icon" type="image/png"
+        href="https://tse2.mm.bing.net/th/id/OIP.IWp2V_gPBVBZ0mD1gQvPfgAAAA?r=0&rs=1&pid=ImgDetMain&o=7&rm=3">
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="css/estilos.css">
+    <style>
+        .fondo-interactivo {
+            position: fixed;
+            inset: -120px;
+            background-image: url("https://itsanet.com/wp-content/uploads/2025/12/Dic-1.jpg");
+            background-size: cover;
+            background-position: center;
+            z-index: -1;
+            pointer-events: none;
+            transform: perspective(900px) translate3d(0px, 0px, 0) rotateX(0deg) rotateY(0deg) rotateZ(0deg) scale(1.2);
+            transition: transform 0.14s ease-out;
+            will-change: transform;
+        }
+
+        .fondo-interactivo::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            background: rgba(15, 23, 42, 0.52);
+        }
+
+        .luz-mouse {
+            position: fixed;
+            inset: 0;
+            z-index: -1;
+            pointer-events: none;
+            background: radial-gradient(circle 280px at var(--mx, 50%) var(--my, 50%), rgba(99, 102, 241, 0.28), transparent 72%);
+        }
+    </style>
 </head>
 
-<body class="bg-slate-900 h-screen flex items-center justify-center text-xs">
+<body class="bg-slate-900 h-screen flex items-center justify-center text-xs overflow-hidden">
 
-    <div class="bg-white p-8 rounded-lg shadow-xl w-96 border border-gray-200">
+    <div class="fondo-interactivo" id="fondoInteractivo"></div>
+    <div class="luz-mouse" id="luzMouse"></div>
+
+    <div class="bg-white/95 backdrop-blur-sm p-8 rounded-lg shadow-2xl w-96 border border-gray-200 relative z-10">
         <div class="text-center mb-6">
             <h1 class="text-lg font-bold text-slate-800">Centro de Gestión Documental</h1>
             <p class="text-gray-500 text-[11px] mt-1">Ingrese sus credenciales para acceder</p>
@@ -97,8 +131,10 @@
             </div>
 
             <div class="bg-slate-50 p-3 rounded border border-slate-200 mb-3 space-y-1 text-[11px]">
-                <p><span class="font-semibold text-gray-700">Correo solicitante:</span> <span id="aprCorreo" class="text-slate-900"></span></p>
-                <p><span class="font-semibold text-gray-700">Rol solicitado:</span> <span id="aprRol" class="text-slate-900"></span></p>
+                <p><span class="font-semibold text-gray-700">Correo solicitante:</span> <span id="aprCorreo"
+                        class="text-slate-900"></span></p>
+                <p><span class="font-semibold text-gray-700">Rol solicitado:</span> <span id="aprRol"
+                        class="text-slate-900"></span></p>
             </div>
 
             <form id="formAprobar" class="space-y-3 text-xs">
@@ -109,7 +145,8 @@
                 </div>
 
                 <div>
-                    <label class="block font-medium text-gray-700 mb-1">Contraseña del sistema (generada automáticamente):</label>
+                    <label class="block font-medium text-gray-700 mb-1">Contraseña del sistema (generada
+                        automáticamente):</label>
                     <input type="text" id="aprContrasena" readonly
                         class="w-full px-3 py-1.5 border border-gray-200 rounded bg-gray-100 text-slate-700 font-mono select-all cursor-default">
                 </div>
@@ -130,6 +167,34 @@
 
     <script>
         document.addEventListener("DOMContentLoaded", async () => {
+            const fondo = document.getElementById("fondoInteractivo");
+            const luzMouse = document.getElementById("luzMouse");
+
+            document.addEventListener("mousemove", (e) => {
+                const nx = (e.clientX / window.innerWidth) - 0.5;
+                const ny = (e.clientY / window.innerHeight) - 0.5;
+
+                if (fondo) {
+                    const x = nx * -85;
+                    const y = ny * -85;
+                    const rotY = nx * 14;
+                    const rotX = ny * -14;
+                    const rotZ = nx * 8;
+                    fondo.style.transform = `perspective(900px) translate3d(${x}px, ${y}px, 0) rotateX(${rotX}deg) rotateY(${rotY}deg) rotateZ(${rotZ}deg) scale(1.2)`;
+                }
+
+                if (luzMouse) {
+                    luzMouse.style.setProperty("--mx", `${e.clientX}px`);
+                    luzMouse.style.setProperty("--my", `${e.clientY}px`);
+                }
+            });
+
+            document.addEventListener("mouseleave", () => {
+                if (fondo) {
+                    fondo.style.transform = "perspective(900px) translate3d(0px, 0px, 0) rotateX(0deg) rotateY(0deg) rotateZ(0deg) scale(1.2)";
+                }
+            });
+
             const formLogin = document.getElementById("formLogin");
             const mensajeLoginError = document.getElementById("mensajeLoginError");
 
