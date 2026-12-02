@@ -43,9 +43,6 @@
                 class="boton-estandar cursor-pointer inline-block text-center whitespace-nowrap shrink-0 px-1.5 py-0.5 text-[10px]">Importar
                 PDF</span>
             <input type="file" id="inputArchivoPdf" accept=".pdf" multiple class="hidden" style="display: none;">
-            <button id="btnAdminReiniciarContador" type="button"
-                class="hidden bg-indigo-600 text-white px-1.5 py-0.5 rounded text-[10px] font-medium hover:bg-indigo-500 cursor-pointer whitespace-nowrap shrink-0">Reset
-                0</button>
             <button id="btnAdminLimpiarCola" type="button"
                 class="hidden bg-red-600 text-white px-1.5 py-0.5 rounded text-[10px] font-medium hover:bg-red-500 cursor-pointer whitespace-nowrap shrink-0">Borrar
                 Cola</button>
@@ -244,7 +241,7 @@
         <div
             class="bg-white p-5 rounded-lg shadow-xl w-full max-w-2xl border border-gray-200 text-xs max-h-[80vh] flex flex-col">
             <div class="flex items-center justify-between border-b pb-2 mb-3">
-                <h3 class="font-bold text-slate-800 text-sm">Historial de Borrados y Reinicios (Restaurar)</h3>
+                <h3 class="font-bold text-slate-800 text-sm">Historial de Borrados (Restaurar)</h3>
                 <button id="btnCerrarHistorialIndex" type="button"
                     class="text-gray-400 hover:text-gray-700 cursor-pointer">✕</button>
             </div>
@@ -309,7 +306,7 @@
 
             let obligarCambio = Boolean(sesion && sesion.debeCambiarClave);
 
-            const URL_BACKEND_EXTERNO = "https://basics-suitable-alert-intersection.trycloudflare.com";
+            const URL_BACKEND_EXTERNO = "https://reprint-detail-managed-aruba.trycloudflare.com";
 
             function obtenerUrlBaseBackend() {
                 if (URL_BACKEND_EXTERNO.trim()) {
@@ -414,7 +411,6 @@
             if (esAdmin) {
                 aviso.textContent = "";
                 aviso.className = "text-amber-700 font-medium";
-                document.getElementById("btnAdminReiniciarContador").classList.remove("hidden");
                 document.getElementById("btnAdminLimpiarCola").classList.remove("hidden");
                 document.getElementById("btnAdminHistorialIndex").classList.remove("hidden");
 
@@ -455,17 +451,6 @@
                 });
                 localStorage.setItem("historial_borrados", JSON.stringify(hist));
             }
-
-            document.getElementById("btnAdminReiniciarContador")?.addEventListener("click", () => {
-                if (!esAdmin) return;
-                const actual = parseInt(localStorage.getItem("contadorGlobalSi") || "0", 10);
-                if (!confirm(`¿Reiniciar el contador global SI (actual: ${actual}) a 0?`)) return;
-                guardarHistorial("contador", `Reinicio contadorGlobalSi (era ${actual}) a 0`, { anterior: actual });
-                localStorage.setItem("contadorGlobalSi", 0);
-                const spanSi = document.getElementById("contadorSi");
-                if (spanSi) spanSi.innerText = 0;
-                alert("✔ Contador global reiniciado a 0.");
-            });
 
             document.getElementById("btnAdminLimpiarCola")?.addEventListener("click", () => {
                 if (!esAdmin) return;
@@ -535,11 +520,7 @@
                         const entry = histActual[idx];
                         const claveUsuario = `lista_de_archivos_sesion_${obtenerClaveUsuarioActual()}`;
 
-                        if (entry.tipo === "contador" && entry.datos && typeof entry.datos.anterior !== "undefined") {
-                            localStorage.setItem("contadorGlobalSi", entry.datos.anterior);
-                            const spanSi = document.getElementById("contadorSi");
-                            if (spanSi) spanSi.innerText = entry.datos.anterior;
-                        } else if (entry.origen === "indexamiento" && entry.tipo === "tabla" && Array.isArray(entry.datos)) {
+                        if (entry.origen === "indexamiento" && entry.tipo === "tabla" && Array.isArray(entry.datos)) {
                             localStorage.setItem(claveUsuario, JSON.stringify(entry.datos));
                             if (Array.isArray(window.listaDeArchivos)) {
                                 window.listaDeArchivos.splice(0, window.listaDeArchivos.length, ...entry.datos);

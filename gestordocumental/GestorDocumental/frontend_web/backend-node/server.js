@@ -39,17 +39,19 @@ app.use(
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Pool de conexiones a MySQL usando variables de entorno
+const usarSsl = process.env.DB_SSL === 'true' || Boolean(process.env.DB_HOST && process.env.DB_HOST.includes('aivencloud.com'));
+
+// Pool de conexiones a MySQL usando variables de entorno (compatible con local y Aiven)
 const pool = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || 'root',
+  host: process.env.DB_HOST || 'mysql-3d88aef6-herrerah2006-afc9.j.aivencloud.com',
+  port: Number(process.env.DB_PORT || 16809),
+  user: process.env.DB_USER || 'avnadmin',
   password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'db_gestor_documental',
+  database: process.env.DB_NAME || 'defaultdb',
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
-  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
+  ssl: usarSsl ? { rejectUnauthorized: false } : undefined,
 });
 
 function resolverCarpetaFrontend() {
@@ -145,18 +147,192 @@ function normalizarEntero(valor, porDefecto = 0) {
   return Number.isNaN(num) ? porDefecto : num;
 }
 
+// NUEVO: Soporta GOOGLE_CREDENTIALS_JSON (ideal para nube) o archivo service-account.json
 function crearClienteDrive() {
+  const scopes = ['https://www.googleapis.com/auth/drive.readonly'];
+
+  if (process.env.GOOGLE_CREDENTIALS_JSON) {
+    const credentials = JSON.parse(process.env.GOOGLE_CREDENTIALS_JSON);
+    const auth = new google.auth.GoogleAuth({
+      credentials,
+      scopes,
+    });
+    return google.drive({ version: 'v3', auth });
+  }
+
   const keyFile = process.env.GOOGLE_APPLICATION_CREDENTIALS
     ? path.resolve(process.env.GOOGLE_APPLICATION_CREDENTIALS)
     : path.join(__dirname, 'service-account.json');
 
   const auth = new google.auth.GoogleAuth({
     keyFile,
-    scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+    scopes,
   });
 
   return google.drive({ version: 'v3', auth });
 }
+
+// NUEVO: Endpoint de salud para verificar conexión a MySQL en la nube
+app.get('/api/health', async (req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    return res.status(200).json({
+      status: 'ok',
+      db: 'conectada',
+      database: process.env.DB_NAME || 'db_gestor_documental',
+      ssl: usarSsl,
+    });
+  } catch (err) {
+    console.error('❌ [GET /api/health] Fallo en MySQL:', err.message);
+    return res.status(500).json({
+      status: 'error',
+      db: 'desconectada',
+      mensaje: err.message,
+    });
+  }
+});
+
+// 0. CRUD de usuarios desde MySQL para el panel de administración
+app.get('/api/usuarios', async (req, res) => {
+  console.log('👥 [GET /api/usuarios] Consultando usuarios en MySQL...');
+  try {
+    const [rows] = await pool.query(
+      'SELECT id, usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave, fecha_creacion FROM usuarios ORDER BY id ASC'
+    );
+    console.log(`✔ [GET /api/usuarios] Devueltos ${rows.length} usuarios.`);
+    return res.status(200).json(rows);
+  } catch (err) {
+    console.error('❌ [GET /api/usuarios] Error al consultar usuarios:', err);
+    return res.status(500).json({
+      status: 'error',
+      mensaje: 'Error al consultar usuarios en MySQL.',
+    });
+  }
+});
+
+app.post('/api/usuarios', async (req, res) => {
+  const usuarioCedula = String(req.body?.usuario_cedula || req.body?.usuario || '').trim();
+  const correo = String(req.body?.correo || '').trim().toLowerCase();
+  const contrasena = String(req.body?.contrasena || req.body?.clave || '').trim();
+  const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
+  const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
+
+  console.log(`➕ [POST /api/usuarios] Creando usuario -> "${usuarioCedula}", rol: "${rol}"`);
+
+  if (!usuarioCedula || !contrasena) {
+    return res.status(400).json({
+      status: 'error',
+      mensaje: 'Faltan usuario_cedula o contrasena.',
+    });
+  }
+
+  try {
+    const correoFinal = correo || `${usuarioCedula.toLowerCase().replace(/\s+/g, '')}@gestor.local`;
+    const [result] = await pool.query(
+      'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave) VALUES (?, ?, ?, ?, ?, 0)',
+      [usuarioCedula, correoFinal, contrasena, rol, activo]
+    );
+    console.log(`✔ [POST /api/usuarios] Usuario "${usuarioCedula}" creado con ID ${result.insertId}.`);
+    return res.status(201).json({
+      status: 'success',
+      id: result.insertId,
+      usuario_cedula: usuarioCedula,
+      correo: correoFinal,
+      rol,
+      activo,
+    });
+  } catch (err) {
+    console.error('❌ [POST /api/usuarios] Error al crear usuario:', err);
+    return res.status(500).json({
+      status: 'error',
+      mensaje: 'Error al crear usuario en MySQL.',
+    });
+  }
+});
+
+app.put('/api/usuarios/:id', async (req, res) => {
+  const id = Number(req.params?.id);
+  const usuarioCedula = String(req.body?.usuario_cedula || req.body?.usuario || '').trim();
+  const correo = String(req.body?.correo || '').trim().toLowerCase();
+  const contrasena = String(req.body?.contrasena || req.body?.clave || '').trim();
+  const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
+  const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
+
+  console.log(`🔑 [ADMIN CAMBIO CLAVE / USUARIO] ID: ${id} | Usuario: "${usuarioCedula}" | Nueva contraseña: "${contrasena}" -> Enviando a MySQL...`);
+
+  if (!id || !usuarioCedula) {
+    console.log(`❌ [PUT /api/usuarios/${id}] Fallo: ID o nombre de usuario inválido.`);
+    return res.status(400).json({
+      status: 'error',
+      mensaje: 'ID o nombre de usuario inválido.',
+    });
+  }
+
+  try {
+    const correoFinal = correo || `${usuarioCedula.toLowerCase().replace(/\s+/g, '')}@gestor.local`;
+    const [result] = await pool.query(
+      'UPDATE usuarios SET usuario_cedula = ?, correo = ?, contrasena = ?, rol = ?, activo = ? WHERE id = ?',
+      [usuarioCedula, correoFinal, contrasena, rol, activo, id]
+    );
+
+    if (!result || result.affectedRows === 0) {
+      console.log(`⚠ [PUT /api/usuarios/${id}] No se encontró ningún registro en MySQL con ID ${id}.`);
+      return res.status(404).json({
+        status: 'error',
+        mensaje: `No se encontró el usuario con ID ${id} en MySQL.`,
+      });
+    }
+
+    console.log(`✔ [PUT /api/usuarios/${id}] Contraseña y datos enviados y guardados en MySQL para "${usuarioCedula}".`);
+    return res.status(200).json({
+      status: 'success',
+      mensaje: 'Usuario y contraseña actualizados en MySQL correctamente.',
+    });
+  } catch (err) {
+    console.error(`❌ [PUT /api/usuarios/${id}] FALLO DE CONEXIÓN O CONSULTA A MYSQL:`, {
+      codigo: err.code,
+      errno: err.errno,
+      mensaje: err.sqlMessage || err.message,
+    });
+    return res.status(500).json({
+      status: 'error',
+      mensaje: `Falló la conexión o actualización en MySQL (${err.code || err.message}).`,
+    });
+  }
+});
+
+app.delete('/api/usuarios/:id', async (req, res) => {
+  const id = Number(req.params?.id);
+  console.log(`🗑 [DELETE /api/usuarios/${id}] Eliminando usuario...`);
+
+  if (!id) {
+    return res.status(400).json({
+      status: 'error',
+      mensaje: 'ID inválido.',
+    });
+  }
+
+  try {
+    const [result] = await pool.query('DELETE FROM usuarios WHERE id = ?', [id]);
+    if (!result || result.affectedRows === 0) {
+      return res.status(404).json({
+        status: 'error',
+        mensaje: `No se encontró el usuario con ID ${id} en MySQL.`,
+      });
+    }
+    console.log(`✔ [DELETE /api/usuarios/${id}] Usuario eliminado de MySQL.`);
+    return res.status(200).json({
+      status: 'success',
+      mensaje: 'Usuario eliminado correctamente.',
+    });
+  } catch (err) {
+    console.error('❌ [DELETE /api/usuarios/${id}] Error al eliminar usuario:', err);
+    return res.status(500).json({
+      status: 'error',
+      mensaje: 'Error al eliminar usuario en MySQL.',
+    });
+  }
+});
 
 // 1. Registro / Solicitud de usuario (valida correo antes de enviar al administrador)
 app.post('/api/usuarios/registro', async (req, res) => {
@@ -548,12 +724,13 @@ app.get('/api/clientes', async (req, res) => {
   console.log('📄 [GET /api/clientes] Consultando documentos en MySQL...');
   try {
     const [rows] = await pool.query(
-      `SELECT no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id,
-              observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, drive_url
+      `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id,
+              observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, drive_url, usuario_indexo
        FROM documentos ORDER BY id DESC`
     );
 
     const data = rows.map((r) => ({
+      id: Number(r.id),
       nroContrato: r.no_folio || '',
       fechaProceso: r.fecha_proceso || '',
       fechaContrato: r.fecha_contrato || '',
@@ -565,6 +742,8 @@ app.get('/api/clientes', async (req, res) => {
       areaEmpresa: r.area_empresa || '',
       archivo: r.archivo || '',
       driveUrl: r.drive_url || '',
+      usuarioIndexo: r.usuario_indexo || '',
+      usuario_indexo: r.usuario_indexo || '',
     }));
 
     console.log(`✔ [GET /api/clientes] Devueltos ${data.length} registros.`);
@@ -580,18 +759,20 @@ app.get('/api/clientes', async (req, res) => {
 
 app.post('/api/clientes', async (req, res) => {
   const body = req.body || {};
+  const usuarioIndexo = String(body.usuarioIndexo || body.usuario_indexo || '').trim();
   console.log('📥 [POST /api/clientes] Metadata recibida:', {
     nroContrato: body.nroContrato,
     nombreCliente: body.nombreCliente,
     nroDistribuidor: body.nroDistribuidor,
     archivo: body.archivo,
+    usuarioIndexo,
   });
 
   try {
-    await pool.query(
+    const [result] = await pool.query(
       `INSERT INTO documentos
-        (no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id, observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, drive_url)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id, observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, drive_url, usuario_indexo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         String(body.nroContrato || '').trim(),
         String(body.fechaProceso || '').trim(),
@@ -604,12 +785,14 @@ app.post('/api/clientes', async (req, res) => {
         String(body.areaEmpresa || '').trim(),
         String(body.archivo || '').trim(),
         String(body.driveUrl || '').trim(),
+        usuarioIndexo,
       ]
     );
 
-    console.log(`✔ [POST /api/clientes] Documento "${body.nroContrato || ''}" guardado en MySQL.`);
+    console.log(`✔ [POST /api/clientes] Documento "${body.nroContrato || ''}" guardado en MySQL con ID ${result.insertId}.`);
     return res.status(200).json({
       status: 'success',
+      id: result.insertId,
       message: 'Documento indexado y guardado en MySQL con éxito',
     });
   } catch (err) {
@@ -621,12 +804,133 @@ app.post('/api/clientes', async (req, res) => {
   }
 });
 
+app.put('/api/clientes/:id', async (req, res) => {
+  const id = Number(req.params?.id);
+  const body = req.body || {};
+  console.log(`✏ [PUT /api/clientes/${id}] Actualizando documento en MySQL...`);
+
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({
+      status: 'error',
+      mensaje: 'ID de documento inválido.',
+    });
+  }
+
+  try {
+    const [result] = await pool.query(
+      `UPDATE documentos
+       SET no_folio = ?, fecha_proceso = ?, fecha_contrato = ?, distribuidor_id = ?,
+           cliente_id = ?, observaciones = ?, nombre_empresa = ?, codigo_empresa = ?,
+           area_empresa = ?, archivo = ?, drive_url = ?
+       WHERE id = ?`,
+      [
+        String(body.nroContrato || '').trim(),
+        String(body.fechaProceso || '').trim(),
+        String(body.fechaContrato || '').trim(),
+        String(body.nroDistribuidor || '').trim(),
+        String(body.nombreCliente || '').trim(),
+        String(body.observaciones || '').trim(),
+        String(body.nombreEmpresa || '').trim(),
+        String(body.codigoEmpresa || '').trim(),
+        String(body.areaEmpresa || '').trim(),
+        String(body.archivo || '').trim(),
+        String(body.driveUrl || '').trim(),
+        id,
+      ]
+    );
+
+    if (!result || result.affectedRows === 0) {
+      return res.status(404).json({
+        status: 'error',
+        mensaje: `No existe el documento con ID ${id} en MySQL.`,
+      });
+    }
+
+    console.log(`✔ [PUT /api/clientes/${id}] Documento actualizado en MySQL.`);
+    return res.status(200).json({
+      status: 'success',
+      mensaje: 'Documento actualizado en MySQL correctamente.',
+    });
+  } catch (err) {
+    console.error(`❌ [PUT /api/clientes/${id}] Error al actualizar en MySQL:`, err);
+    return res.status(500).json({
+      status: 'error',
+      mensaje: 'Error al actualizar documento en MySQL.',
+    });
+  }
+});
+
+app.delete('/api/clientes/:id', async (req, res) => {
+  const id = Number(req.params?.id);
+  console.log(`🗑 [DELETE /api/clientes/${id}] Eliminando documento de MySQL...`);
+
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({
+      status: 'error',
+      mensaje: 'ID de documento inválido.',
+    });
+  }
+
+  try {
+    const [docRows] = await pool.query(
+      'SELECT fecha_proceso FROM documentos WHERE id = ? LIMIT 1',
+      [id]
+    );
+    const fechaDoc = docRows?.[0]?.fecha_proceso ? String(docRows[0].fecha_proceso).trim() : '';
+
+    const [result] = await pool.query('DELETE FROM documentos WHERE id = ?', [id]);
+    if (!result || result.affectedRows === 0) {
+      return res.status(404).json({
+        status: 'error',
+        mensaje: `No existe el documento con ID ${id} en MySQL.`,
+      });
+    }
+
+    let targetRows = [];
+    if (fechaDoc) {
+      const partes = fechaDoc.split('-');
+      const fechaLatam = partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : fechaDoc;
+      const [rowsFecha] = await pool.query(
+        'SELECT id, cantidad_2 FROM control_tiempos WHERE fecha_turno LIKE ? OR fecha_turno LIKE ? ORDER BY id DESC LIMIT 1',
+        [`%${fechaDoc}%`, `%${fechaLatam}%`]
+      );
+      targetRows = rowsFecha;
+    }
+
+    if (!targetRows.length) {
+      const [rowsUltimo] = await pool.query(
+        'SELECT id, cantidad_2 FROM control_tiempos ORDER BY id DESC LIMIT 1'
+      );
+      targetRows = rowsUltimo;
+    }
+
+    if (targetRows.length > 0) {
+      const fila = targetRows[0];
+      const nuevaCantidad2 = Math.max(0, normalizarEntero(fila.cantidad_2, 0) - 1);
+      await pool.query('UPDATE control_tiempos SET cantidad_2 = ? WHERE id = ?', [nuevaCantidad2, fila.id]);
+      console.log(`🔢 [DELETE /api/clientes/${id}] Descontado 1 en control_tiempos ID ${fila.id} -> cantidad_2: ${nuevaCantidad2}`);
+    }
+
+    console.log(`✔ [DELETE /api/clientes/${id}] Documento eliminado de MySQL.`);
+    return res.status(200).json({
+      status: 'success',
+      mensaje: 'Documento eliminado de MySQL y contador descontado correctamente.',
+    });
+  } catch (err) {
+    console.error(`❌ [DELETE /api/clientes/${id}] Error al eliminar de MySQL:`, err);
+    return res.status(500).json({
+      status: 'error',
+      mensaje: 'Error al eliminar documento en MySQL.',
+    });
+  }
+});
+
 // 7. Control de tiempos
 app.get('/api/control-tiempos', async (req, res) => {
   console.log('⏱ [GET /api/control-tiempos] Consultando control de tiempos...');
   try {
     const [rows] = await pool.query(
-      `SELECT fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2,
+      `SELECT id, fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2,
               hora_inicio_2, hora_fin_2, horas_porcentaje, horas_por_proceso, total_horas, fecha_creacion
        FROM control_tiempos ORDER BY id DESC`
     );
@@ -651,7 +955,7 @@ app.post('/api/control-tiempos', async (req, res) => {
   });
 
   try {
-    await pool.query(
+    const [result] = await pool.query(
       `INSERT INTO control_tiempos
         (fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2, hora_inicio_2, hora_fin_2, horas_porcentaje, horas_por_proceso, total_horas, fecha_creacion)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -670,9 +974,10 @@ app.post('/api/control-tiempos', async (req, res) => {
       ]
     );
 
-    console.log(`✔ [POST /api/control-tiempos] Corte "${body.fechaTurno || ''}" guardado en MySQL.`);
+    console.log(`✔ [POST /api/control-tiempos] Corte "${body.fechaTurno || ''}" guardado en MySQL con ID ${result.insertId}.`);
     return res.status(200).json({
       status: 'success',
+      id: result.insertId,
       message: 'Control de tiempos guardado en MySQL con éxito',
     });
   } catch (err) {
@@ -680,6 +985,124 @@ app.post('/api/control-tiempos', async (req, res) => {
     return res.status(500).json({
       status: 'error',
       mensaje: 'Error al guardar control de tiempos en MySQL.',
+    });
+  }
+});
+
+app.post('/api/control-tiempos/ajustar-folios', async (req, res) => {
+  const delta = normalizarEntero(req.body?.delta, 0);
+  const fechaReferencia = String(req.body?.fecha || '').trim();
+  console.log(`🔢 [POST /api/control-tiempos/ajustar-folios] delta: ${delta} | fecha: "${fechaReferencia}"`);
+
+  if (!delta) {
+    return res.status(200).json({ status: 'success', adjustedRows: 0 });
+  }
+
+  try {
+    let targetRows = [];
+    if (fechaReferencia) {
+      const [rowsFecha] = await pool.query(
+        'SELECT id, cantidad_2 FROM control_tiempos WHERE fecha_turno LIKE ? ORDER BY id DESC LIMIT 1',
+        [`%${fechaReferencia}%`]
+      );
+      targetRows = rowsFecha;
+    }
+
+    if (!targetRows.length) {
+      const [rowsUltimo] = await pool.query(
+        'SELECT id, cantidad_2 FROM control_tiempos ORDER BY id DESC LIMIT 1'
+      );
+      targetRows = rowsUltimo;
+    }
+
+    if (!targetRows.length) {
+      return res.status(200).json({ status: 'success', adjustedRows: 0 });
+    }
+
+    const fila = targetRows[0];
+    const nuevaCantidad2 = Math.max(0, normalizarEntero(fila.cantidad_2, 0) + delta);
+    await pool.query('UPDATE control_tiempos SET cantidad_2 = ? WHERE id = ?', [nuevaCantidad2, fila.id]);
+
+    console.log(`✔ [POST /api/control-tiempos/ajustar-folios] ID ${fila.id}: cantidad_2 -> ${nuevaCantidad2} (delta ${delta})`);
+    return res.status(200).json({
+      status: 'success',
+      id: fila.id,
+      cantidad_2: nuevaCantidad2,
+      adjustedRows: 1,
+    });
+  } catch (err) {
+    console.error('❌ [POST /api/control-tiempos/ajustar-folios] Error:', err);
+    return res.status(500).json({
+      status: 'error',
+      mensaje: 'Error al ajustar cantidad_2 en control_tiempos.',
+    });
+  }
+});
+
+app.delete('/api/control-tiempos/por-fecha', async (req, res) => {
+  const fechaTurno = String(req.body?.fechaTurno || '').trim();
+  console.log(`🗑 [DELETE /api/control-tiempos/por-fecha] fechaTurno: "${fechaTurno}"`);
+
+  if (!fechaTurno) {
+    return res.status(400).json({
+      status: 'error',
+      mensaje: 'Falta fechaTurno.',
+    });
+  }
+
+  try {
+    const [result] = await pool.query('DELETE FROM control_tiempos WHERE fecha_turno = ?', [fechaTurno]);
+    if (!result || result.affectedRows === 0) {
+      return res.status(404).json({
+        status: 'error',
+        mensaje: 'No se encontró la fila en control_tiempos.',
+      });
+    }
+
+    console.log(`✔ [DELETE /api/control-tiempos/por-fecha] Eliminadas ${result.affectedRows} filas.`);
+    return res.status(200).json({
+      status: 'success',
+      mensaje: 'Fila eliminada de MySQL correctamente.',
+    });
+  } catch (err) {
+    console.error('❌ [DELETE /api/control-tiempos/por-fecha] Error:', err);
+    return res.status(500).json({
+      status: 'error',
+      mensaje: 'Error al eliminar control de tiempos en MySQL.',
+    });
+  }
+});
+
+app.delete('/api/control-tiempos/:id', async (req, res) => {
+  const id = Number(req.params?.id);
+  console.log(`🗑 [DELETE /api/control-tiempos/${id}] Eliminando corte de MySQL...`);
+
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({
+      status: 'error',
+      mensaje: 'ID de control de tiempos inválido.',
+    });
+  }
+
+  try {
+    const [result] = await pool.query('DELETE FROM control_tiempos WHERE id = ?', [id]);
+    if (!result || result.affectedRows === 0) {
+      return res.status(404).json({
+        status: 'error',
+        mensaje: `No existe el registro con ID ${id} en control_tiempos.`,
+      });
+    }
+
+    console.log(`✔ [DELETE /api/control-tiempos/${id}] Corte eliminado de MySQL.`);
+    return res.status(200).json({
+      status: 'success',
+      mensaje: 'Control de tiempos eliminado de MySQL correctamente.',
+    });
+  } catch (err) {
+    console.error(`❌ [DELETE /api/control-tiempos/${id}] Error al eliminar de MySQL:`, err);
+    return res.status(500).json({
+      status: 'error',
+      mensaje: 'Error al eliminar control de tiempos en MySQL.',
     });
   }
 });
@@ -801,6 +1224,7 @@ app.get('/', (req, res) => {
 if (require.main === module) {
   app.listen(PORT, () => {
     console.log(`Servidor corriendo en http://localhost:${PORT}`);
+    console.log(`Base configurada: ${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || 3306}/${process.env.DB_NAME || 'db_gestor_documental'} | SSL: ${usarSsl}`);
   });
 }
 

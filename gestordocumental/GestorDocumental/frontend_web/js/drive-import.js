@@ -1,5 +1,5 @@
 const CARPETA_RAIZ_DRIVE_ID = "1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn";
-const URL_BACKEND_DRIVE = "https://car-shed-diamond-brook.trycloudflare.com";
+const URL_BACKEND_DRIVE = "https://reprint-detail-managed-aruba.trycloudflare.com";
 
 let carpetaActualId = CARPETA_RAIZ_DRIVE_ID;
 let historialCarpetas = [];

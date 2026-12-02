@@ -28,7 +28,7 @@
     <div class="bg-white border-b border-gray-300 px-6 py-1.5 flex items-center justify-between text-[11px]">
         <div id="avisoRolReporte" class="text-gray-500"></div>
         <div class="flex space-x-2 items-center justify-end">
-            <a href="index.html" class="boton-estandar cursor-pointer inline-block text-center no-underline">Regresar a
+            <a href="inicio.html" class="boton-estandar cursor-pointer inline-block text-center no-underline">Regresar a
                 Indexamiento</a>
         </div>
     </div>
@@ -40,8 +40,12 @@
 
         <main class="flex-1 bg-white flex flex-col p-6 overflow-auto">
             <div class="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-gray-300 mb-4">
-                <h2 class="text-base font-bold text-slate-800">Reporte Diario</h2>
+                <h2 class="text-base font-bold text-slate-800">Reporte Diario (MySQL)</h2>
                 <div class="flex flex-wrap gap-2">
+                    <button id="btnEditarSeleccionadas" type="button"
+                        class="hidden bg-indigo-600 text-white px-3 py-1 rounded text-xs hover:bg-indigo-500 cursor-pointer">
+                        Editar seleccionadas (<span id="contadorSeleccionadas">0</span>)
+                    </button>
                     <button id="btnExportarExcel" type="button"
                         class="bg-emerald-700 text-white px-3 py-1 rounded text-xs hover:bg-emerald-600 cursor-pointer">Generar
                         Excel Reporte Diario</button>
@@ -55,15 +59,21 @@
                 </div>
             </div>
 
-            <div class="flex items-center space-x-3 mb-4 text-xs">
-                <label class="font-medium text-gray-700">Fecha De Procesamiento:</label>
-                <input type="date" id="fechaFiltro" class="px-2 py-1 border border-gray-300 rounded bg-white">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4 text-xs">
+                <div class="flex items-center space-x-3">
+                    <label for="fechaFiltro" class="font-medium text-gray-700">Fecha De Procesamiento:</label>
+                    <input type="date" id="fechaFiltro" class="px-2 py-1 border border-gray-300 rounded bg-white">
+                </div>
+                <span id="estadoCargaMysql" class="text-[11px] text-slate-500"></span>
             </div>
 
             <div class="border border-gray-300 rounded overflow-x-auto flex-1 bg-white">
                 <table class="w-full text-left border-collapse text-[11px]">
                     <thead>
                         <tr class="bg-slate-100 border-b border-gray-300 text-slate-700">
+                            <th id="thSeleccionReporte" class="p-2 border-r text-center hidden w-8">
+                                <input type="checkbox" id="chkSeleccionarTodas" title="Seleccionar todas">
+                            </th>
                             <th class="p-2 border-r">Fecha de Proceso</th>
                             <th class="p-2 border-r">Fecha de Contrato</th>
                             <th class="p-2 border-r">No. de Distribuidor</th>
@@ -72,13 +82,12 @@
                             <th class="p-2 border-r">Observaciones</th>
                             <th class="p-2 border-r">Carpeta</th>
                             <th class="p-2 border-r">Archivo</th>
-                            <th id="thAccionesReporte" class="p-2 text-center hidden">Acciones Admin</th>
+                            <th id="thAccionesReporte" class="p-2 text-center">Acciones</th>
                         </tr>
                     </thead>
                     <tbody id="tablaReportesBody">
                         <tr class="border-b border-gray-200 hover:bg-gray-50">
-                            <td colspan="8" class="p-4 text-center text-gray-500">Seleccione una fecha para ver los
-                                registros.</td>
+                            <td colspan="8" class="p-4 text-center text-gray-500">Cargando registros desde MySQL...</td>
                         </tr>
                     </tbody>
                 </table>
@@ -87,15 +96,32 @@
 
     </div>
 
-    <!-- Modal Editar Registro sin restricciones (Administrador) -->
+    <!-- Modal Detalle del Registro -->
+    <div id="modalDetalleRegistro" class="fixed inset-0 bg-black/50 hidden items-center justify-center z-50 px-4">
+        <div class="bg-white p-5 rounded-lg shadow-xl w-full max-w-lg border border-gray-200 text-xs">
+            <div class="flex items-center justify-between border-b pb-2 mb-3">
+                <h3 class="font-bold text-slate-800 text-sm">Detalle del Registro</h3>
+                <button id="btnCerrarDetalleRegistro" type="button" class="text-gray-400 hover:text-gray-700 cursor-pointer">✕</button>
+            </div>
+            <div id="contenidoDetalleRegistro" class="space-y-2 text-slate-700"></div>
+            <div class="flex justify-end pt-3 mt-4 border-t">
+                <button id="btnAceptarDetalleRegistro" type="button" class="px-3 py-1 bg-slate-800 text-white rounded hover:bg-slate-700 cursor-pointer">Cerrar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Editar Registro (Administrador y Usuario — Secuencial o Individual) -->
     <div id="modalEditarReporte" class="fixed inset-0 bg-black/50 hidden items-center justify-center z-50 px-4">
         <div class="bg-white p-5 rounded-lg shadow-xl w-full max-w-md border border-gray-200 text-xs">
             <div class="flex items-center justify-between border-b pb-2 mb-3">
-                <h3 class="font-bold text-slate-800 text-sm">Editar Registro de Reporte (Sin restricciones)</h3>
+                <div>
+                    <h3 id="tituloModalEditarReporte" class="font-bold text-slate-800 text-sm">Editar Registro en MySQL</h3>
+                    <p id="subtituloColaEdicion" class="text-[11px] text-indigo-600 font-medium hidden"></p>
+                </div>
                 <button id="btnCerrarEditarReporte" type="button" class="text-gray-400 hover:text-gray-700 cursor-pointer">✕</button>
             </div>
             <form id="formEditarReporte" class="space-y-2.5">
-                <input type="hidden" id="editIdxGlobal">
+                <input type="hidden" id="editIdMysql">
                 <div class="grid grid-cols-2 gap-2">
                     <div>
                         <label class="block font-medium text-gray-700 mb-0.5">Fecha Proceso</label>
@@ -126,7 +152,7 @@
                 </div>
                 <div class="flex justify-end gap-2 pt-3 border-t">
                     <button id="btnCancelarEditarReporte" type="button" class="px-3 py-1 border rounded text-gray-700 hover:bg-gray-100 cursor-pointer">Cancelar</button>
-                    <button type="submit" class="px-3 py-1 bg-indigo-600 text-white rounded font-semibold hover:bg-indigo-500 cursor-pointer">Guardar Cambios</button>
+                    <button id="btnSubmitEditarReporte" type="submit" class="px-3 py-1 bg-indigo-600 text-white rounded font-semibold hover:bg-indigo-500 cursor-pointer">Guardar Cambios</button>
                 </div>
             </form>
         </div>
@@ -136,7 +162,7 @@
     <div id="modalHistorialReporte" class="fixed inset-0 bg-black/50 hidden items-center justify-center z-50 px-4">
         <div class="bg-white p-5 rounded-lg shadow-xl w-full max-w-2xl border border-gray-200 text-xs max-h-[80vh] flex flex-col">
             <div class="flex items-center justify-between border-b pb-2 mb-3">
-                <h3 class="font-bold text-slate-800 text-sm">Historial de Borrados (Respaldo y Restauración)</h3>
+                <h3 class="font-bold text-slate-800 text-sm">Historial de Borrados (Reportes)</h3>
                 <button id="btnCerrarHistorialReporte" type="button" class="text-gray-400 hover:text-gray-700 cursor-pointer">✕</button>
             </div>
             <div id="listaHistorialReporte" class="overflow-y-auto flex-1 space-y-2 pr-1"></div>
@@ -145,12 +171,38 @@
 
     <script src="js/nav.js"></script>
     <script>
-        document.addEventListener("DOMContentLoaded", () => {
+        document.addEventListener("DOMContentLoaded", async () => {
+            const URL_BACKEND_EXTERNO = "https://reprint-detail-managed-aruba.trycloudflare.com";
+            const CLAVE_HISTORIAL_REPORTES = "historial_borrados_reportes";
+
+            function obtenerBaseUrl() {
+                if (typeof window.obtenerUrlBaseBackend === "function") {
+                    return window.obtenerUrlBaseBackend();
+                }
+                if (URL_BACKEND_EXTERNO && URL_BACKEND_EXTERNO.trim()) {
+                    return URL_BACKEND_EXTERNO.trim().replace(/\/+$/, "");
+                }
+                if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+                    return window.location.origin;
+                }
+                return "http://localhost:3000";
+            }
+
+            function extraerIdRegistro(r) {
+                if (!r || typeof r !== "object") return null;
+                const candidato = r.id ?? r.ID ?? r.id_documento ?? r.idDocumento ?? r.id_cliente ?? r.idCliente ?? null;
+                if (candidato === null || candidato === undefined || String(candidato).trim() === "") {
+                    return null;
+                }
+                return candidato;
+            }
+
             let sesion = null;
             try { sesion = JSON.parse(localStorage.getItem("sesion_usuario")); } catch {}
 
-            const rol = sesion && sesion.rol ? sesion.rol : "lector";
+            const rol = String(sesion && sesion.rol ? sesion.rol : "lector").toLowerCase();
             const esAdmin = rol === "administrador";
+            const puedeGestionarFilas = rol === "administrador" || rol === "usuario";
             const nombreMostrar = sesion && sesion.user ? sesion.user : "Usuario";
 
             document.getElementById("headerUsuarioTexto").textContent = nombreMostrar;
@@ -159,21 +211,28 @@
 
             const aviso = document.getElementById("avisoRolReporte");
             if (esAdmin) {
-                aviso.textContent = "Modo Administrador: editar sin restricciones, borrar filas/registros y restaurar borrados accidentales.";
+                aviso.textContent = "Modo Administrador: seleccionar varias filas y editar una por una, editar/borrar fila por fila en MySQL, historial y limpieza.";
                 aviso.className = "text-amber-700 font-medium";
-                document.getElementById("btnLimpiarRegistros").classList.remove("hidden");
-                document.getElementById("btnHistorialReporte").classList.remove("hidden");
-                document.getElementById("thAccionesReporte").classList.remove("hidden");
             } else if (rol === "usuario") {
-                aviso.textContent = "Modo Usuario: consulta y exportación de Reporte Diario.";
+                aviso.textContent = "Modo Usuario: seleccionar varias filas y editar una por una, editar y borrar fila por fila en MySQL, e historial de borrados.";
+                aviso.className = "text-indigo-700 font-medium";
             } else {
-                aviso.textContent = "Modo Lector: solo consulta.";
+                aviso.textContent = "Modo Lector: solo consulta y exportación.";
             }
 
-            function guardarHistorial(tipo, detalle, datos) {
-                const hist = JSON.parse(localStorage.getItem("historial_borrados")) || [];
+            if (puedeGestionarFilas) {
+                document.getElementById("btnEditarSeleccionadas").classList.remove("hidden");
+                document.getElementById("btnHistorialReporte").classList.remove("hidden");
+                document.getElementById("thSeleccionReporte").classList.remove("hidden");
+            }
+            if (esAdmin) {
+                document.getElementById("btnLimpiarRegistros").classList.remove("hidden");
+            }
+
+            function guardarHistorialReporte(tipo, detalle, datos) {
+                const hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL_REPORTES) || "[]");
                 hist.unshift({
-                    id: Date.now(),
+                    id: Date.now() + Math.random(),
                     origen: "reporte_diario",
                     tipo,
                     detalle,
@@ -182,13 +241,54 @@
                     fecha: new Date().toLocaleString(),
                     datos
                 });
-                localStorage.setItem("historial_borrados", JSON.stringify(hist));
+                localStorage.setItem(CLAVE_HISTORIAL_REPORTES, JSON.stringify(hist));
             }
+
+            const modalDetalle = document.getElementById("modalDetalleRegistro");
+            const contenidoDetalle = document.getElementById("contenidoDetalleRegistro");
+
+            function abrirDetalleRegistro(reg) {
+                if (!modalDetalle || !contenidoDetalle || !reg) return;
+                const usuarioIndexo = reg.usuarioIndexo && String(reg.usuarioIndexo).trim()
+                    ? String(reg.usuarioIndexo).trim()
+                    : "No registrado";
+
+                contenidoDetalle.innerHTML = `
+                    <div class="p-2.5 rounded bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-2">
+                        <span class="font-semibold text-indigo-900">Usuario que indexó:</span>
+                        <span class="font-bold text-indigo-800">${usuarioIndexo}</span>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 pt-1">
+                        <div><span class="font-semibold">Fecha Proceso:</span> ${reg.fechaProceso || "-"}</div>
+                        <div><span class="font-semibold">Fecha Contrato:</span> ${reg.fechaContrato || "-"}</div>
+                        <div><span class="font-semibold">No. Distribuidor:</span> ${reg.nroDistribuidor || "-"}</div>
+                        <div><span class="font-semibold">No. Folio:</span> ${reg.nroContrato || "-"}</div>
+                        <div class="col-span-2"><span class="font-semibold">Cliente:</span> ${reg.nombreCliente || "-"}</div>
+                        <div class="col-span-2"><span class="font-semibold">Carpeta:</span> ${reg.nombreEmpresa || "-"}</div>
+                        <div class="col-span-2"><span class="font-semibold">Archivo:</span> ${reg.archivo || "-"}</div>
+                        <div class="col-span-2"><span class="font-semibold">Observaciones:</span> ${reg.observaciones || "-"}</div>
+                    </div>
+                `;
+
+                modalDetalle.classList.remove("hidden");
+                modalDetalle.classList.add("flex");
+            }
+
+            function cerrarDetalleRegistro() {
+                modalDetalle.classList.add("hidden");
+                modalDetalle.classList.remove("flex");
+            }
+
+            document.getElementById("btnCerrarDetalleRegistro").addEventListener("click", cerrarDetalleRegistro);
+            document.getElementById("btnAceptarDetalleRegistro").addEventListener("click", cerrarDetalleRegistro);
 
             const tbody = document.getElementById("tablaReportesBody");
             const inputFecha = document.getElementById("fechaFiltro");
+            const estadoMysql = document.getElementById("estadoCargaMysql");
             const btnExcel = document.getElementById("btnExportarExcel");
             const btnLimpiar = document.getElementById("btnLimpiarRegistros");
+            const btnEditarSeleccionadas = document.getElementById("btnEditarSeleccionadas");
+            const chkTodas = document.getElementById("chkSeleccionarTodas");
 
             if (!tbody || !inputFecha) return;
 
@@ -196,213 +296,361 @@
             const yyyy = hoyPC.getFullYear();
             const mm = String(hoyPC.getMonth() + 1).padStart(2, '0');
             const dd = String(hoyPC.getDate()).padStart(2, '0');
-            const fechaHoyStr = `${yyyy}-${mm}-${dd}`;
-            inputFecha.value = fechaHoyStr;
+            inputFecha.value = `${yyyy}-${mm}-${dd}`;
 
-            function obtenerRegistrosConIndice() {
-                const todosRegistros = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
-                const fechaSeleccionada = inputFecha.value;
-                if (!fechaSeleccionada) return [];
+            let registrosMysql = [];
+            const idsSeleccionados = new Set();
 
-                return todosRegistros
-                    .map((item, idxGlobal) => ({ item, idxGlobal }))
-                    .filter(({ item }) => {
-                        if (!item.fechaProceso) return false;
-                        let fechaReg = item.fechaProceso.trim();
-                        let fechaSel = fechaSeleccionada.trim();
-                        return fechaReg === fechaSel || fechaReg.includes(fechaSel) || fechaSel.includes(fechaReg);
-                    });
+            function actualizarContadorSeleccionadas() {
+                const spanCont = document.getElementById("contadorSeleccionadas");
+                if (spanCont) spanCont.textContent = String(idsSeleccionados.size);
+            }
+
+            async function cargarRegistrosDesdeMysql() {
+                const baseUrl = obtenerBaseUrl();
+                if (estadoMysql) estadoMysql.textContent = "Consultando MySQL...";
+                try {
+                    const resp = await fetch(`${baseUrl}/api/clientes`, { method: "GET" });
+                    if (!resp.ok) {
+                        throw new Error(`HTTP ${resp.status}`);
+                    }
+                    const data = await resp.json();
+                    const lista = Array.isArray(data)
+                        ? data
+                        : (Array.isArray(data.data) ? data.data : (Array.isArray(data.registros) ? data.registros : []));
+
+                    registrosMysql = lista.map((r) => ({
+                        id: extraerIdRegistro(r),
+                        fechaProceso: r.fechaProceso ?? r.fecha_proceso ?? "",
+                        fechaContrato: r.fechaContrato ?? r.fecha_contrato ?? "",
+                        nroDistribuidor: r.nroDistribuidor ?? r.distribuidor_id ?? r.distribuidor ?? "",
+                        nroContrato: r.nroContrato ?? r.no_folio ?? r.folio ?? "",
+                        nombreCliente: r.nombreCliente ?? r.cliente_id ?? r.cliente ?? "",
+                        observaciones: r.observaciones ?? r.obsHojas ?? "",
+                        nombreEmpresa: r.nombreEmpresa ?? r.nombre_empresa ?? "",
+                        codigoEmpresa: r.codigoEmpresa ?? r.codigo_empresa ?? "",
+                        areaEmpresa: r.areaEmpresa ?? r.area_empresa ?? "",
+                        archivo: r.archivo ?? "",
+                        driveUrl: r.driveUrl ?? r.drive_url ?? "",
+                        horaRegistro: r.horaRegistro ?? r.hora_registro ?? "",
+                        usuarioIndexo: r.usuarioIndexo ?? r.usuario_indexo ?? ""
+                    }));
+
+                    if (estadoMysql) {
+                        estadoMysql.textContent = `MySQL conectado (${registrosMysql.length} registros)`;
+                        estadoMysql.className = "text-[11px] text-emerald-700 font-medium";
+                    }
+                } catch (err) {
+                    console.error("Error cargando reportes desde MySQL:", err);
+                    registrosMysql = [];
+                    if (estadoMysql) {
+                        estadoMysql.textContent = `Error al conectar con MySQL (${baseUrl})`;
+                        estadoMysql.className = "text-[11px] text-red-600 font-medium";
+                    }
+                }
+                renderizarTabla();
             }
 
             function obtenerRegistrosFiltradosPorFecha() {
-                return obtenerRegistrosConIndice().map(x => x.item);
-            }
+                const fechaSeleccionada = (inputFecha.value || "").trim();
+                if (!fechaSeleccionada) return [];
 
-            function renderizarTabla() {
-                const registrosFecha = obtenerRegistrosConIndice();
-                tbody.innerHTML = "";
-
-                if (registrosFecha.length === 0) {
-                    tbody.innerHTML = `
-                        <tr>
-                            <td colspan="${esAdmin ? 9 : 8}" class="p-4 text-center text-gray-500">No hay contratos indexados para la fecha seleccionada.</td>
-                        </tr>
-                    `;
-                    return;
-                }
-
-                registrosFecha.forEach(({ item, idxGlobal }) => {
-                    const fila = document.createElement("tr");
-                    fila.className = "border-b border-gray-200 hover:bg-gray-50 text-center";
-
-                    const folioStr = item.nroContrato || item.folio || '';
-                    const clienteStr = item.nombreCliente || item.cliente || '';
-                    const distribuidorStr = item.nroDistribuidor || item.distribuidor || '';
-                    const observacionesStr = item.observaciones || item.obsHojas || '';
-                    const archivoTexto = folioStr ? (folioStr + " " + clienteStr) : clienteStr;
-
-                    fila.innerHTML = `
-                        <td class="p-2 border-r">${item.fechaProceso || ''}</td>
-                        <td class="p-2 border-r">${item.fechaContrato || ''}</td>
-                        <td class="p-2 border-r">${distribuidorStr}</td>
-                        <td class="p-2 border-r">${folioStr}</td>
-                        <td class="p-2 border-r">${clienteStr}</td>
-                        <td class="p-2 border-r">${observacionesStr}</td>
-                        <td class="p-2 border-r"></td>
-                        <td class="p-2 ${esAdmin ? 'border-r' : ''}">${archivoTexto}</td>
-                    `;
-
-                    if (esAdmin) {
-                        const tdAcc = document.createElement("td");
-                        tdAcc.className = "p-1.5 text-center whitespace-nowrap";
-
-                        const btnEdit = document.createElement("button");
-                        btnEdit.type = "button";
-                        btnEdit.textContent = "Editar";
-                        btnEdit.className = "px-2 py-0.5 bg-indigo-600 text-white rounded text-[10px] mr-1 hover:bg-indigo-500 cursor-pointer";
-                        btnEdit.addEventListener("click", () => abrirModalEditar(idxGlobal, item));
-
-                        const btnDel = document.createElement("button");
-                        btnDel.type = "button";
-                        btnDel.textContent = "Borrar fila";
-                        btnDel.className = "px-2 py-0.5 bg-red-600 text-white rounded text-[10px] hover:bg-red-500 cursor-pointer";
-                        btnDel.addEventListener("click", () => {
-                            if (!confirm(`¿Borrar este registro (${folioStr || clienteStr || idxGlobal + 1})? Quedará en el historial de borrados.`)) return;
-                            const todos = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
-                            const [eliminado] = todos.splice(idxGlobal, 1);
-                            if (eliminado) {
-                                guardarHistorial("fila", `Reporte fila ${folioStr || ""} (${clienteStr || ""})`, eliminado);
-                                localStorage.setItem("contratos_indexados", JSON.stringify(todos));
-                                renderizarTabla();
-                            }
-                        });
-
-                        tdAcc.appendChild(btnEdit);
-                        tdAcc.appendChild(btnDel);
-                        fila.appendChild(tdAcc);
-                    }
-
-                    tbody.appendChild(fila);
+                return registrosMysql.filter((item) => {
+                    if (!item.fechaProceso) return false;
+                    const fechaReg = String(item.fechaProceso).trim();
+                    return fechaReg === fechaSeleccionada || fechaReg.includes(fechaSeleccionada) || fechaSeleccionada.includes(fechaReg);
                 });
             }
 
-            // Modal Editar
+            let colaEdicion = [];
+            let indiceColaEdicion = 0;
+            let registroEnEdicionIndividual = null;
+
             const modalEditar = document.getElementById("modalEditarReporte");
-            function abrirModalEditar(idxGlobal, item) {
-                if (!esAdmin || !item) return;
-                document.getElementById("editIdxGlobal").value = idxGlobal;
+            const subtituloCola = document.getElementById("subtituloColaEdicion");
+            const btnSubmitEditar = document.getElementById("btnSubmitEditarReporte");
+
+            function cargarFormularioConRegistro(item, textoCola = "", esUltimoDeCola = true) {
+                registroEnEdicionIndividual = item;
+                const idResuelto = extraerIdRegistro(item);
+                document.getElementById("editIdMysql").value = idResuelto !== null ? String(idResuelto) : "";
                 document.getElementById("editRepFechaProceso").value = item.fechaProceso || "";
                 document.getElementById("editRepFechaContrato").value = item.fechaContrato || "";
-                document.getElementById("editRepDistribuidor").value = item.nroDistribuidor || item.distribuidor || "";
-                document.getElementById("editRepFolio").value = item.nroContrato || item.folio || "";
-                document.getElementById("editRepCliente").value = item.nombreCliente || item.cliente || "";
-                document.getElementById("editRepObservaciones").value = item.observaciones || item.obsHojas || "";
+                document.getElementById("editRepDistribuidor").value = item.nroDistribuidor || "";
+                document.getElementById("editRepFolio").value = item.nroContrato || "";
+                document.getElementById("editRepCliente").value = item.nombreCliente || "";
+                document.getElementById("editRepObservaciones").value = item.observaciones || "";
+
+                if (textoCola) {
+                    subtituloCola.textContent = textoCola;
+                    subtituloCola.classList.remove("hidden");
+                    btnSubmitEditar.textContent = esUltimoDeCola ? "Guardar y finalizar" : "Guardar y siguiente";
+                } else {
+                    subtituloCola.textContent = "";
+                    subtituloCola.classList.add("hidden");
+                    btnSubmitEditar.textContent = "Guardar Cambios";
+                }
+
                 modalEditar.classList.remove("hidden");
                 modalEditar.classList.add("flex");
             }
 
-            document.getElementById("btnCerrarEditarReporte").addEventListener("click", () => {
-                modalEditar.classList.add("hidden");
-                modalEditar.classList.remove("flex");
-            });
-            document.getElementById("btnCancelarEditarReporte").addEventListener("click", () => {
-                modalEditar.classList.add("hidden");
-                modalEditar.classList.remove("flex");
-            });
+            function abrirModalEditarIndividual(item) {
+                if (!puedeGestionarFilas || !item) return;
+                colaEdicion = [];
+                indiceColaEdicion = 0;
+                cargarFormularioConRegistro(item, "", true);
+            }
 
-            document.getElementById("formEditarReporte").addEventListener("submit", (e) => {
+            function iniciarEdicionSecuencial(filas) {
+                if (!puedeGestionarFilas || !Array.isArray(filas) || filas.length === 0) return;
+                colaEdicion = [...filas];
+                indiceColaEdicion = 0;
+                const actual = colaEdicion[0];
+                const idActual = extraerIdRegistro(actual);
+                cargarFormularioConRegistro(
+                    actual,
+                    `Editando fila 1 de ${colaEdicion.length} (ID MySQL: ${idActual ?? "sin ID"})`,
+                    colaEdicion.length === 1
+                );
+            }
+
+            function cerrarModalEditar() {
+                colaEdicion = [];
+                indiceColaEdicion = 0;
+                registroEnEdicionIndividual = null;
+                modalEditar.classList.add("hidden");
+                modalEditar.classList.remove("flex");
+            }
+
+            document.getElementById("btnCerrarEditarReporte").addEventListener("click", cerrarModalEditar);
+            document.getElementById("btnCancelarEditarReporte").addEventListener("click", cerrarModalEditar);
+
+            document.getElementById("formEditarReporte").addEventListener("submit", async (e) => {
                 e.preventDefault();
-                if (!esAdmin) return;
-                const idxGlobal = parseInt(document.getElementById("editIdxGlobal").value, 10);
-                const todos = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
-                if (!todos[idxGlobal]) return;
+                if (!puedeGestionarFilas) return;
+
+                const base = registroEnEdicionIndividual || {};
+                const idInput = document.getElementById("editIdMysql")?.value;
+                const idMysql = extraerIdRegistro(base) ?? (idInput && String(idInput).trim() !== "" ? idInput : null);
+                if (idMysql === null) {
+                    alert("⚠ Este registro no tiene ID en MySQL para actualizar.");
+                    return;
+                }
 
                 const nuevoFolio = document.getElementById("editRepFolio").value.trim();
                 const nuevoCliente = document.getElementById("editRepCliente").value.trim();
                 const nuevoDist = document.getElementById("editRepDistribuidor").value.trim();
                 const nuevoObs = document.getElementById("editRepObservaciones").value.trim();
+                const nuevoArchivo = (nuevoFolio && nuevoCliente)
+                    ? `${nuevoFolio}_${nuevoCliente}.pdf`
+                    : (base.archivo || "");
 
-                todos[idxGlobal] = {
-                    ...todos[idxGlobal],
+                const payload = {
+                    ...base,
+                    id: idMysql,
                     fechaProceso: document.getElementById("editRepFechaProceso").value.trim(),
                     fechaContrato: document.getElementById("editRepFechaContrato").value.trim(),
                     nroDistribuidor: nuevoDist,
-                    distribuidor: nuevoDist,
                     nroContrato: nuevoFolio,
-                    folio: nuevoFolio,
                     nombreCliente: nuevoCliente,
-                    cliente: nuevoCliente,
                     observaciones: nuevoObs,
-                    obsHojas: nuevoObs
+                    archivo: nuevoArchivo
                 };
 
-                localStorage.setItem("contratos_indexados", JSON.stringify(todos));
-                modalEditar.classList.add("hidden");
-                modalEditar.classList.remove("flex");
-                renderizarTabla();
+                const baseUrl = obtenerBaseUrl();
+                try {
+                    const resp = await fetch(`${baseUrl}/api/clientes/${idMysql}`, {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json; charset=UTF-8" },
+                        body: JSON.stringify(payload)
+                    });
+                    const data = await resp.json().catch(() => ({}));
+                    if (!resp.ok || data.status === "error") {
+                        alert(`⚠ No se pudo guardar en MySQL: ${data.mensaje || `HTTP ${resp.status}`}`);
+                        return;
+                    }
+                } catch (err) {
+                    console.error("Error al actualizar en MySQL:", err);
+                    alert("⚠ Error de conexión al guardar los cambios en MySQL.");
+                    return;
+                }
+
+                if (colaEdicion.length > 0 && indiceColaEdicion + 1 < colaEdicion.length) {
+                    indiceColaEdicion++;
+                    const siguiente = colaEdicion[indiceColaEdicion];
+                    const idSiguiente = extraerIdRegistro(siguiente);
+                    cargarFormularioConRegistro(
+                        siguiente,
+                        `Editando fila ${indiceColaEdicion + 1} de ${colaEdicion.length} (ID MySQL: ${idSiguiente ?? "sin ID"})`,
+                        indiceColaEdicion + 1 === colaEdicion.length
+                    );
+                } else {
+                    cerrarModalEditar();
+                    await cargarRegistrosDesdeMysql();
+                    alert("✔ Cambios guardados en MySQL.");
+                }
             });
 
-            renderizarTabla();
-            inputFecha.addEventListener("change", renderizarTabla);
+            btnEditarSeleccionadas.addEventListener("click", () => {
+                if (!puedeGestionarFilas) return;
+                const filtrados = obtenerRegistrosFiltradosPorFecha();
+                const seleccionadas = filtrados.filter((r, i) => idsSeleccionados.has(String(extraerIdRegistro(r) ?? `idx_${i}`)));
+                if (seleccionadas.length === 0) {
+                    alert("⚠ Señala primero una o más filas en la tabla para editarlas.");
+                    return;
+                }
+                iniciarEdicionSecuencial(seleccionadas);
+            });
+
+            function renderizarTabla() {
+                const registrosFecha = obtenerRegistrosFiltradosPorFecha();
+                const colsBase = 9 + (puedeGestionarFilas ? 1 : 0);
+                tbody.innerHTML = "";
+
+                if (chkTodas) {
+                    chkTodas.checked = false;
+                }
+
+                if (registrosFecha.length === 0) {
+                    tbody.innerHTML = `
+                        <tr>
+                            <td colspan="${colsBase}" class="p-4 text-center text-gray-500">No hay contratos indexados en MySQL para la fecha seleccionada.</td>
+                        </tr>
+                    `;
+                    actualizarContadorSeleccionadas();
+                    return;
+                }
+
+                registrosFecha.forEach((item, idx) => {
+                    const idFila = extraerIdRegistro(item);
+                    const claveFila = String(idFila ?? `idx_${idx}`);
+                    const fila = document.createElement("tr");
+                    fila.className = "border-b border-gray-200 hover:bg-gray-50 text-center";
+
+                    const folioStr = item.nroContrato || "";
+                    const clienteStr = item.nombreCliente || "";
+                    const distribuidorStr = item.nroDistribuidor || "";
+                    const observacionesStr = item.observaciones || "";
+                    const archivoTexto = item.archivo || (folioStr ? `${folioStr} ${clienteStr}`.trim() : clienteStr);
+
+                    if (puedeGestionarFilas) {
+                        const tdSel = document.createElement("td");
+                        tdSel.className = "p-2 border-r text-center";
+                        const chk = document.createElement("input");
+                        chk.type = "checkbox";
+                        chk.className = "cursor-pointer";
+                        chk.checked = idsSeleccionados.has(claveFila);
+                        chk.addEventListener("change", () => {
+                            if (chk.checked) idsSeleccionados.add(claveFila);
+                            else idsSeleccionados.delete(claveFila);
+                            actualizarContadorSeleccionadas();
+                        });
+                        tdSel.appendChild(chk);
+                        fila.appendChild(tdSel);
+                    }
+
+                    fila.innerHTML += `
+                        <td class="p-2 border-r">${item.fechaProceso || ""}</td>
+                        <td class="p-2 border-r">${item.fechaContrato || ""}</td>
+                        <td class="p-2 border-r">${distribuidorStr}</td>
+                        <td class="p-2 border-r">${folioStr}</td>
+                        <td class="p-2 border-r">${clienteStr}</td>
+                        <td class="p-2 border-r">${observacionesStr}</td>
+                        <td class="p-2 border-r">${item.nombreEmpresa || ""}</td>
+                        <td class="p-2 border-r">${archivoTexto}</td>
+                    `;
+
+                    const tdAcc = document.createElement("td");
+                    tdAcc.className = "p-1.5 text-center whitespace-nowrap";
+
+                    const btnDet = document.createElement("button");
+                    btnDet.type = "button";
+                    btnDet.textContent = "Detalle";
+                    btnDet.className = "px-2 py-0.5 bg-slate-700 text-white rounded text-[10px] hover:bg-slate-600 cursor-pointer";
+                    btnDet.addEventListener("click", () => abrirDetalleRegistro(item));
+                    tdAcc.appendChild(btnDet);
+
+                    if (puedeGestionarFilas) {
+                        const btnEdit = document.createElement("button");
+                        btnEdit.type = "button";
+                        btnEdit.textContent = "Editar";
+                        btnEdit.className = "px-2 py-0.5 bg-indigo-600 text-white rounded text-[10px] ml-1 mr-1 hover:bg-indigo-500 cursor-pointer";
+                        btnEdit.addEventListener("click", () => abrirModalEditarIndividual(item));
+
+                        const btnDel = document.createElement("button");
+                        btnDel.type = "button";
+                        btnDel.textContent = "Borrar fila";
+                        btnDel.className = "px-2 py-0.5 bg-red-600 text-white rounded text-[10px] hover:bg-red-500 cursor-pointer";
+                        btnDel.addEventListener("click", async () => {
+                            if (idFila === null) {
+                                alert("⚠ Esta fila no tiene ID en MySQL.");
+                                return;
+                            }
+                            if (!confirm(`¿Borrar la fila del contrato "${folioStr || clienteStr || idFila}" de MySQL?`)) return;
+
+                            const baseUrl = obtenerBaseUrl();
+                            try {
+                                const resp = await fetch(`${baseUrl}/api/clientes/${idFila}`, {
+                                    method: "DELETE"
+                                });
+                                const data = await resp.json().catch(() => ({}));
+                                if (!resp.ok || data.status === "error") {
+                                    alert(`⚠ No se pudo borrar de MySQL: ${data.mensaje || `HTTP ${resp.status}`}`);
+                                    return;
+                                }
+                            } catch (err) {
+                                console.error("Error al borrar fila en MySQL:", err);
+                                alert("⚠ Error de conexión al borrar la fila en MySQL.");
+                                return;
+                            }
+
+                            idsSeleccionados.delete(claveFila);
+                            guardarHistorialReporte("fila", `Reporte fila ${folioStr || ""} (${clienteStr || ""})`, item);
+                            await cargarRegistrosDesdeMysql();
+                            alert("✔ Fila eliminada de MySQL y registrada en el historial.");
+                        });
+
+                        tdAcc.appendChild(btnEdit);
+                        tdAcc.appendChild(btnDel);
+                    }
+
+                    fila.appendChild(tdAcc);
+                    tbody.appendChild(fila);
+                });
+
+                actualizarContadorSeleccionadas();
+            }
+
+            if (chkTodas) {
+                chkTodas.addEventListener("change", () => {
+                    const filtrados = obtenerRegistrosFiltradosPorFecha();
+                    if (chkTodas.checked) {
+                        filtrados.forEach((item, i) => idsSeleccionados.add(String(extraerIdRegistro(item) ?? `idx_${i}`)));
+                    } else {
+                        filtrados.forEach((item, i) => idsSeleccionados.delete(String(extraerIdRegistro(item) ?? `idx_${i}`)));
+                    }
+                    renderizarTabla();
+                });
+            }
+
+            await cargarRegistrosDesdeMysql();
+            inputFecha.addEventListener("change", () => {
+                idsSeleccionados.clear();
+                renderizarTabla();
+            });
 
             if (btnExcel) {
                 btnExcel.addEventListener("click", () => {
                     const registrosFecha = obtenerRegistrosFiltradosPorFecha();
 
                     if (registrosFecha.length === 0) {
-                        alert("⚠ No hay registros indexados para la fecha seleccionada.");
+                        alert("⚠ No hay registros indexados en MySQL para la fecha seleccionada.");
                         return;
                     }
 
-                    const ahora = new Date();
-                    const diaSemana = ahora.getDay();
-                    const diaDelMes = ahora.getDate();
-                    const esPeriodoUnificacion = diaDelMes >= 20;
-
-                    const horasPC = ahora.getHours();
-                    const minutosPC = ahora.getMinutes();
-                    const horaMinutoStr = `${String(horasPC).padStart(2, '0')}:${String(minutosPC).padStart(2, '0')}`;
-
-                    let registrosAExportar = [];
-                    let etiquetaTurno = "";
-
-                    if (diaSemana === 2 || diaSemana === 4) {
-                        if (horaMinutoStr >= "10:00" && horaMinutoStr < "13:00") {
-                            registrosAExportar = registrosFecha.filter(r => r.horaRegistro && r.horaRegistro >= "10:00" && r.horaRegistro < "13:00");
-                            etiquetaTurno = "Corte_10_13";
-                        } else if (esPeriodoUnificacion && horaMinutoStr >= "13:00" && horaMinutoStr <= "17:00") {
-                            registrosAExportar = registrosFecha.filter(r => r.horaRegistro && r.horaRegistro >= "13:00" && r.horaRegistro <= "17:00");
-                            etiquetaTurno = "Corte_13_17_Unido";
-                        } else if (!esPeriodoUnificacion && horaMinutoStr >= "13:00" && horaMinutoStr < "15:00") {
-                            registrosAExportar = registrosFecha.filter(r => r.horaRegistro && r.horaRegistro >= "13:00" && r.horaRegistro < "15:00");
-                            etiquetaTurno = "Corte_13_15";
-                        } else if (!esPeriodoUnificacion && horaMinutoStr >= "15:00" && horaMinutoStr <= "17:00") {
-                            registrosAExportar = registrosFecha.filter(r => r.horaRegistro && r.horaRegistro >= "15:00" && r.horaRegistro <= "17:00");
-                            etiquetaTurno = "Corte_15_17";
-                        } else {
-                            alert(`⚠ Fuera de ventana de corte para Martes/Jueves. Hora actual de PC (${horaMinutoStr}) no corresponde a los bloques (10:00-13:00, 13:00-15:00, 15:00-17:00).`);
-                            return;
-                        }
-                    } else {
-                        if (esPeriodoUnificacion) {
-                            registrosAExportar = [...registrosFecha];
-                            etiquetaTurno = "AM_PM_Unido";
-                        } else if (horaMinutoStr < "12:00") {
-                            registrosAExportar = registrosFecha.filter(r => r.horaRegistro && r.horaRegistro < "12:00");
-                            etiquetaTurno = "AM";
-                        } else {
-                            registrosAExportar = registrosFecha.filter(r => r.horaRegistro && r.horaRegistro >= "12:00");
-                            etiquetaTurno = "PM";
-                        }
-                    }
-
-                    if (registrosAExportar.length === 0) {
-                        alert(`⚠ No hay registros en el corte actual (${etiquetaTurno}) para la fecha seleccionada.`);
-                        return;
-                    }
-
-                    let fechaSel = inputFecha.value;
-                    let nombreDinamico = `reporte_diario_${fechaSel}_${etiquetaTurno}`;
+                    const fechaSel = inputFecha.value;
+                    const nombreDinamico = `reporte_diario_${fechaSel}`;
 
                     let tablaHtml = `
                         <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
@@ -430,20 +678,20 @@
                                 <tbody>
                     `;
 
-                    registrosAExportar.forEach(r => {
-                        let f = r.nroContrato || r.folio || '';
-                        let c = r.nombreCliente || r.cliente || '';
-                        let arch = f ? (f + " " + c) : c;
+                    registrosFecha.forEach(r => {
+                        const f = r.nroContrato || "";
+                        const c = r.nombreCliente || "";
+                        const arch = r.archivo || (f ? `${f} ${c}`.trim() : c);
 
                         tablaHtml += `
                             <tr>
-                                <td style="text-align: center;">${r.fechaProceso || ''}</td>
-                                <td style="text-align: center;">${r.fechaContrato || ''}</td>
-                                <td style="text-align: center;">${r.nroDistribuidor || r.distribuidor || ''}</td>
+                                <td style="text-align: center;">${r.fechaProceso || ""}</td>
+                                <td style="text-align: center;">${r.fechaContrato || ""}</td>
+                                <td style="text-align: center;">${r.nroDistribuidor || ""}</td>
                                 <td style="text-align: center;">${f}</td>
                                 <td>${c}</td>
-                                <td>${r.observaciones || r.obsHojas || ''}</td>
-                                <td></td>
+                                <td>${r.observaciones || ""}</td>
+                                <td>${r.nombreEmpresa || ""}</td>
                                 <td>${arch}</td>
                             </tr>
                         `;
@@ -463,30 +711,100 @@
             }
 
             if (btnLimpiar) {
-                btnLimpiar.addEventListener("click", () => {
+                btnLimpiar.addEventListener("click", async () => {
                     if (!esAdmin) {
                         alert("⚠ Acción restringida: solo el administrador puede limpiar los registros.");
                         return;
                     }
-                    const todos = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
-                    if (todos.length === 0) {
-                        alert("No hay registros almacenados para limpiar.");
+                    if (registrosMysql.length === 0) {
+                        alert("No hay registros en MySQL para limpiar.");
                         return;
                     }
-                    if (confirm(`⚠ ¿Estás seguro de que deseas borrar todos los registros indexados (${todos.length})? Quedarán respaldados en el Historial de Borrados.`)) {
-                        guardarHistorial("tabla", `Limpieza total de registros indexados (${todos.length} contratos)`, todos);
-                        localStorage.removeItem("contratos_indexados");
-                        renderizarTabla();
-                        alert("✔ ¡Registros limpiados con éxito y respaldados en el historial!");
+                    if (!confirm(`⚠ ¿Seguro que deseas borrar TODOS los registros (${registrosMysql.length}) de MySQL? Quedarán respaldados en el Historial de Borrados.`)) {
+                        return;
                     }
+
+                    const baseUrl = obtenerBaseUrl();
+                    try {
+                        for (const item of registrosMysql) {
+                            const idItem = extraerIdRegistro(item);
+                            if (idItem !== null) {
+                                await fetch(`${baseUrl}/api/clientes/${idItem}`, { method: "DELETE" });
+                            }
+                        }
+                    } catch (err) {
+                        console.error("Error limpiando registros en MySQL:", err);
+                        alert("⚠ Ocurrió un error al eliminar todos los registros en MySQL.");
+                    }
+
+                    guardarHistorialReporte("tabla", `Limpieza total de registros indexados (${registrosMysql.length} contratos)`, registrosMysql);
+                    idsSeleccionados.clear();
+                    await cargarRegistrosDesdeMysql();
+                    alert("✔ ¡Registros eliminados de MySQL y respaldados en el historial!");
                 });
             }
 
-            // Historial de borrados y restauración
+            // Historial de borrados (disponible para administrador y usuario)
             const modalHist = document.getElementById("modalHistorialReporte");
+
+            async function restaurarRegistroHistorial(idHistorial) {
+                if (!puedeGestionarFilas) return;
+                const hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL_REPORTES) || "[]");
+                const entrada = hist.find((h) => String(h.id) === String(idHistorial));
+                if (!entrada || !entrada.datos) {
+                    alert("⚠ No se encontraron los datos del registro para restaurar.");
+                    return;
+                }
+
+                const listaArestaurar = entrada.tipo === "tabla" && Array.isArray(entrada.datos)
+                    ? entrada.datos
+                    : [entrada.datos];
+
+                const baseUrl = obtenerBaseUrl();
+                try {
+                    for (const reg of listaArestaurar) {
+                        const payload = {
+                            nroContrato: reg.nroContrato || "",
+                            fechaProceso: reg.fechaProceso || "",
+                            fechaContrato: reg.fechaContrato || "",
+                            nroDistribuidor: reg.nroDistribuidor || "",
+                            nombreCliente: reg.nombreCliente || "",
+                            observaciones: reg.observaciones || "",
+                            nombreEmpresa: reg.nombreEmpresa || "",
+                            codigoEmpresa: reg.codigoEmpresa || "",
+                            areaEmpresa: reg.areaEmpresa || "",
+                            archivo: reg.archivo || "",
+                            driveUrl: reg.driveUrl || "",
+                            usuarioIndexo: reg.usuarioIndexo || ""
+                        };
+
+                        const resp = await fetch(`${baseUrl}/api/clientes`, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json; charset=UTF-8" },
+                            body: JSON.stringify(payload)
+                        });
+                        const data = await resp.json().catch(() => ({}));
+                        if (!resp.ok || data.status === "error") {
+                            alert(`⚠ No se pudo restaurar en MySQL: ${data.mensaje || `HTTP ${resp.status}`}`);
+                            return;
+                        }
+                    }
+                } catch (err) {
+                    console.error("Error al restaurar registro en MySQL:", err);
+                    alert("⚠ Error de conexión al restaurar el registro en MySQL.");
+                    return;
+                }
+
+                const nuevoHist = hist.filter((h) => String(h.id) !== String(idHistorial));
+                localStorage.setItem(CLAVE_HISTORIAL_REPORTES, JSON.stringify(nuevoHist));
+                renderHistorialReporte();
+                await cargarRegistrosDesdeMysql();
+                alert("✔ Registro restaurado en MySQL.");
+            }
+
             function renderHistorialReporte() {
                 const cont = document.getElementById("listaHistorialReporte");
-                const hist = JSON.parse(localStorage.getItem("historial_borrados")) || [];
+                const hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL_REPORTES) || "[]");
                 if (hist.length === 0) {
                     cont.innerHTML = `<p class="text-center text-gray-500 py-6">No hay registros eliminados en el historial.</p>`;
                     return;
@@ -494,46 +812,25 @@
                 cont.innerHTML = hist.map(item => `
                     <div class="border rounded p-2.5 bg-slate-50 flex items-center justify-between gap-2">
                         <div>
-                            <div class="font-bold text-slate-800">[${item.tipo.toUpperCase()}] ${item.detalle}</div>
+                            <div class="font-bold text-slate-800">[${String(item.tipo || "").toUpperCase()}] ${item.detalle}</div>
                             <div class="text-[10px] text-gray-500">Por: ${item.usuario} (${item.rol}) — ${item.fecha}</div>
                         </div>
-                        <button type="button" data-id="${item.id}"
-                            class="btn-restaurar-rep px-2.5 py-1 bg-emerald-600 text-white rounded text-[10px] font-semibold hover:bg-emerald-500 cursor-pointer">
+                        <button type="button" data-restaurar-id="${item.id}"
+                            class="btn-restaurar-hist px-2.5 py-1 bg-emerald-600 text-white rounded text-[11px] font-semibold hover:bg-emerald-500 cursor-pointer shrink-0">
                             Restaurar
                         </button>
                     </div>
                 `).join("");
 
-                cont.querySelectorAll(".btn-restaurar-rep").forEach(btn => {
+                cont.querySelectorAll(".btn-restaurar-hist").forEach((btn) => {
                     btn.addEventListener("click", () => {
-                        const idNum = Number(btn.getAttribute("data-id"));
-                        const histActual = JSON.parse(localStorage.getItem("historial_borrados")) || [];
-                        const idx = histActual.findIndex(h => h.id === idNum);
-                        if (idx === -1) return;
-                        const entry = histActual[idx];
-
-                        if (entry.tipo === "contador" && entry.datos && typeof entry.datos.anterior !== "undefined") {
-                            localStorage.setItem("contadorGlobalSi", entry.datos.anterior);
-                        } else if (entry.tipo === "fila" && entry.datos) {
-                            const actuales = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
-                            actuales.push(entry.datos);
-                            localStorage.setItem("contratos_indexados", JSON.stringify(actuales));
-                        } else if (entry.tipo === "tabla" && Array.isArray(entry.datos)) {
-                            const actuales = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
-                            localStorage.setItem("contratos_indexados", JSON.stringify([...actuales, ...entry.datos]));
-                        }
-
-                        histActual.splice(idx, 1);
-                        localStorage.setItem("historial_borrados", JSON.stringify(histActual));
-                        renderHistorialReporte();
-                        renderizarTabla();
-                        alert("✔ Registro restaurado con éxito.");
+                        restaurarRegistroHistorial(btn.getAttribute("data-restaurar-id"));
                     });
                 });
             }
 
             document.getElementById("btnHistorialReporte").addEventListener("click", () => {
-                if (!esAdmin) return;
+                if (!puedeGestionarFilas) return;
                 renderHistorialReporte();
                 modalHist.classList.remove("hidden");
                 modalHist.classList.add("flex");

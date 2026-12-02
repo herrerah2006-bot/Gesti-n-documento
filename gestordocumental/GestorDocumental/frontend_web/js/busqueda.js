@@ -8,7 +8,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!tbody) return;
 
     const INTERVALO_MS = 5000;
-    const URL_BACKEND_EXTERNO = "https://basics-suitable-alert-intersection.trycloudflare.com";
+    const URL_BACKEND_EXTERNO = "https://reprint-detail-managed-aruba.trycloudflare.com";
     // Ajusta estas rutas GET si tu ServidorWeb usa otro endpoint para listar contratos/documentos
     const RUTAS_GET_CONTRATOS = [
         "/api/clientes",
@@ -38,6 +38,28 @@ document.addEventListener("DOMContentLoaded", () => {
         if (data && Array.isArray(data.datos)) return data.datos;
         if (data && Array.isArray(data.data)) return data.data;
         return null;
+    }
+
+    function obtenerFiltrosActivos() {
+        return {
+            textoFolio: (inputFolio?.value || "").toLowerCase().trim(),
+            textoCliente: (inputCliente?.value || "").toLowerCase().trim(),
+            textoDist: (inputDistribuidor?.value || "").toLowerCase().trim()
+        };
+    }
+
+    function hayFiltroActivo({ textoFolio, textoCliente, textoDist } = obtenerFiltrosActivos()) {
+        return Boolean(textoFolio || textoCliente || textoDist);
+    }
+
+    function mostrarEstadoSinBusqueda() {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="7" class="p-4 text-center text-gray-500">
+                    Ingresa un criterio de búsqueda para mostrar registros.
+                </td>
+            </tr>
+        `;
     }
 
     async function consultarRegistrosDesdeServidor() {
@@ -109,16 +131,19 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     function filtrarRegistros(listaFuente = obtenerTodosLosRegistros()) {
-        const textoFolio = (inputFolio?.value || "").toLowerCase().trim();
-        const textoCliente = (inputCliente?.value || "").toLowerCase().trim();
-        const textoDist = (inputDistribuidor?.value || "").toLowerCase().trim();
+        const filtros = obtenerFiltrosActivos();
+
+        if (!hayFiltroActivo(filtros)) {
+            mostrarEstadoSinBusqueda();
+            return;
+        }
 
         const filtrados = listaFuente.filter((item) => {
             const f = (item.nroContrato || item.folio || "").toLowerCase();
             const c = (item.nombreCliente || item.cliente || "").toLowerCase();
             const d = (item.nroDistribuidor || item.distribuidor || "").toLowerCase();
 
-            return f.includes(textoFolio) && c.includes(textoCliente) && d.includes(textoDist);
+            return f.includes(filtros.textoFolio) && c.includes(filtros.textoCliente) && d.includes(filtros.textoDist);
         });
 
         renderizarBusqueda(filtrados);
@@ -179,8 +204,10 @@ document.addEventListener("DOMContentLoaded", () => {
                 ultimaFirmaDatos = nuevaFirma;
             }
 
-            if (forzarRender || (hayCambios && !usuarioEstaEscribiendo())) {
+            if (hayFiltroActivo() && (forzarRender || (hayCambios && !usuarioEstaEscribiendo()))) {
                 filtrarRegistros(registros);
+            } else if (!hayFiltroActivo()) {
+                mostrarEstadoSinBusqueda();
             }
         } finally {
             consultando = false;
@@ -200,7 +227,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (inputFolio) inputFolio.value = "";
             if (inputCliente) inputCliente.value = "";
             if (inputDistribuidor) inputDistribuidor.value = "";
-            filtrarRegistros(obtenerTodosLosRegistros());
+            mostrarEstadoSinBusqueda();
         });
     }
 
@@ -216,9 +243,9 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     });
 
-    // Carga inicial inmediata + consulta automática cada 5 segundos
-    filtrarRegistros(cacheRegistros);
-    sincronizarInformacion({ forzarRender: true, silencioso: true });
+    // Inicia sin mostrar contenido hasta que haya búsqueda + sincroniza caché en segundo plano
+    mostrarEstadoSinBusqueda();
+    sincronizarInformacion({ forzarRender: false, silencioso: true });
     setInterval(() => {
         sincronizarInformacion({ forzarRender: false, silencioso: true });
     }, INTERVALO_MS);

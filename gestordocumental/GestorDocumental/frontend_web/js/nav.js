@@ -40,17 +40,24 @@
     };
 
     function cargarMenu() {
-        const navContainer = document.getElementById("nav-container");
-        if (!navContainer) return;
-
-        const path = window.location.pathname;
-        const sesion = obtenerSesion();
         const rol = obtenerRolActual() || "sin rol";
+        const path = window.location.pathname.toLowerCase();
 
         const isBusqueda = path.includes("busqueda.html");
         const isIndex = path.includes("inicio.html") || path.includes("index.html") || path.endsWith("/") || path.endsWith("gestordocumental/");
         const isReporte = path.includes("reporte.html");
         const isControlTiempos = path.includes("control-tiempos.html");
+
+        // Si el rol es lector y está en Indexamiento o Control Tiempos, redirigir a Búsqueda
+        if (rol === "lector" && (isIndex || isControlTiempos)) {
+            window.location.replace("busqueda.html");
+            return;
+        }
+
+        const navContainer = document.getElementById("nav-container");
+        if (!navContainer) return;
+
+        const sesion = obtenerSesion();
 
         const badgeColor =
             rol === "administrador"
@@ -58,6 +65,12 @@
                 : rol === "usuario"
                 ? "bg-blue-100 text-blue-800 border-blue-300"
                 : "bg-slate-200 text-slate-700 border-slate-300";
+
+        const enlaceIndexamiento = rol === "lector" ? "" : `
+                <a href="inicio.html" id="menuIndexamiento" class="block px-2 py-1.5 rounded transition-colors ${isIndex ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Indexamiento</a>`;
+
+        const enlaceControlTiempos = rol === "lector" ? "" : `
+                <a href="control-tiempos.html" id="menuControlTiempos" class="block px-2 py-1.5 rounded transition-colors ${isControlTiempos ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Control Tiempos</a>`;
 
         navContainer.innerHTML = `
             <div class="w-36 bg-slate-100 border-r border-gray-300 p-2 space-y-1.5 flex flex-col text-[11px] min-h-screen">
@@ -69,12 +82,9 @@
                 </div>
                 
                 <a href="busqueda.html" id="menuBusqueda" class="block px-2 py-1.5 rounded transition-colors ${isBusqueda ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Búsqueda</a>
-                
-                <a href="inicio.html" id="menuIndexamiento" class="block px-2 py-1.5 rounded transition-colors ${isIndex ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Indexamiento</a>
-                
+                ${enlaceIndexamiento}
                 <a href="reporte.html" id="menuReportes" class="block px-2 py-1.5 rounded transition-colors ${isReporte ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Reportes</a>
-                
-                <a href="control-tiempos.html" id="menuControlTiempos" class="block px-2 py-1.5 rounded transition-colors ${isControlTiempos ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Control Tiempos</a>
+                ${enlaceControlTiempos}
                 
                 <span id="menuSalir" class="block text-red-600 hover:bg-red-50 px-2 py-1.5 rounded cursor-pointer mt-auto">Salir</span>
             </div>
