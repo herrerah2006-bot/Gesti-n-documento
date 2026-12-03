@@ -12,6 +12,7 @@
 
     <link rel="stylesheet" href="css/estilos.css">
     <link rel="stylesheet" href="css/buttons.css">
+    <link rel="stylesheet" href="css/admin-usuarios.css">
 </head>
 
 <body class="bg-gray-100 h-screen flex flex-col overflow-hidden text-xs">
@@ -77,17 +78,6 @@
                         <input type="date" id="fechaProceso" readonly
                             class="w-3/5 px-2 py-0.5 border border-gray-300 rounded bg-gray-100 cursor-not-allowed">
                     </div>
-
-                    <script>
-                        const inputFP = document.getElementById('fechaProceso');
-                        if (inputFP) {
-                            const hoy = new Date();
-                            const yyyy = hoy.getFullYear();
-                            const mm = String(hoy.getMonth() + 1).padStart(2, '0');
-                            const dd = String(hoy.getDate()).padStart(2, '0');
-                            inputFP.value = `${yyyy}-${mm}-${dd}`;
-                        }
-                    </script>
 
                     <div class="flex items-center justify-between">
                         <label class="font-medium text-gray-700 w-2/5">Fecha de Contrato:</label>
@@ -248,9 +238,12 @@
             <div id="listaHistorialIndex" class="overflow-y-auto flex-1 space-y-2 pr-1"></div>
         </div>
     </div>
+
     <script src="js/botones.js"></script>
     <script src="js/script.js"></script>
     <script src="js/nav.js"></script>
+    <script src="js/indexamiento-storage.js"></script>
+    <script src="js/admin-usuarios.js"></script>
     <script src="js/drive-import.js"></script>
     <script src="js/indexamiento.js"></script>
     <script src="./js/ai-extractor.js"></script>
@@ -262,9 +255,7 @@
                 iniciarImportacionDrive();
             }
         });
-    </script>
 
-    <script>
         document.addEventListener("DOMContentLoaded", () => {
             new AIExtractorButton('.metadata-header');
 
@@ -281,6 +272,9 @@
             document.getElementById("headerInicialAvatar").textContent = nombreMostrar.charAt(0).toUpperCase() || "U";
 
             function obtenerClaveUsuarioActual() {
+                if (window.IndexamientoStorage && typeof window.IndexamientoStorage.obtenerClaveUsuarioActual === "function") {
+                    return window.IndexamientoStorage.obtenerClaveUsuarioActual();
+                }
                 try {
                     const u = sesion && (sesion.user || sesion.usuario)
                         ? String(sesion.user || sesion.usuario).trim().toLowerCase()
@@ -291,7 +285,6 @@
                 }
             }
 
-            // Modal Cambiar Contraseña dentro de la aplicación
             const modalClaveApp = document.getElementById("modalCambioClaveApp");
             const formClaveApp = document.getElementById("formCambioClaveApp");
             const appCambioUsuario = document.getElementById("appCambioUsuario");
@@ -306,16 +299,14 @@
 
             let obligarCambio = Boolean(sesion && sesion.debeCambiarClave);
 
-            const URL_BACKEND_EXTERNO = "https://reprint-detail-managed-aruba.trycloudflare.com";
-
             function obtenerUrlBaseBackend() {
-                if (URL_BACKEND_EXTERNO.trim()) {
-                    return URL_BACKEND_EXTERNO.trim().replace(/\/+$/, "");
+                if (typeof window.obtenerUrlBaseBackend === "function") {
+                    return window.obtenerUrlBaseBackend();
                 }
                 if (window.location.protocol === "http:" || window.location.protocol === "https:") {
                     return window.location.origin;
                 }
-                return "http://192.168.168.64:8080";
+                return "https://gesti-n-documento.onrender.com";
             }
 
             function abrirModalClaveApp(esObligatorio) {
@@ -559,6 +550,7 @@
             });
         });
     </script>
+    <script src="js/historial-borrados.js"></script>
 </body>
 
 </html>

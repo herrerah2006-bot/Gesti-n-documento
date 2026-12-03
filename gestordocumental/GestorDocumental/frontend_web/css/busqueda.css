@@ -1,0 +1,68 @@
+.busqueda-main {
+    flex: 1 1 0%;
+    background-color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    padding: 1.5rem;
+    overflow: auto;
+}
+
+.busqueda-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid #d1d5db;
+    margin-bottom: 1rem;
+}
+
+.busqueda-filtros {
+    display: grid;
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+    gap: 1rem;
+    margin-bottom: 1rem;
+    font-size: 0.75rem;
+    background-color: #f8fafc;
+    padding: 0.75rem;
+    border-radius: 0.25rem;
+    border: 1px solid #e5e7eb;
+}
+
+@media (min-width: 768px) {
+    .busqueda-filtros {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+.busqueda-tabla-wrap {
+    border: 1px solid #d1d5db;
+    border-radius: 0.25rem;
+    overflow-x: auto;
+    flex: 1 1 0%;
+    background-color: #ffffff;
+}
+
+.busqueda-tabla {
+    width: 100%;
+    text-align: left;
+    border-collapse: collapse;
+    font-size: 11px;
+}
+
+.busqueda-tabla thead tr {
+    background-color: #f1f5f9;
+    border-bottom: 1px solid #d1d5db;
+    color: #334155;
+    text-align: center;
+}
+
+.busqueda-tabla th {
+    padding: 0.5rem;
+    border-right: 1px solid #e5e7eb;
+}
+
+.busqueda-tabla th:last-child {
+    border-right: 0;
+}

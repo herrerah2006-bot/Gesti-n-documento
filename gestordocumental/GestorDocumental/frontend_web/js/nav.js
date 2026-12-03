@@ -13,6 +13,18 @@
         return ["administrador", "usuario", "lector"].includes(rol) ? rol : null;
     }
 
+    function guardarNombreAntesDeSalir() {
+        const sesion = obtenerSesion();
+        const nombreSaliente = sesion && (sesion.user || sesion.usuario)
+            ? String(sesion.user || sesion.usuario).trim()
+            : "";
+
+        if (nombreSaliente) {
+            localStorage.setItem("ultimo_usuario_despedida", nombreSaliente);
+            localStorage.setItem("ultimo_usuario_registrado", nombreSaliente);
+        }
+    }
+
     // Helper global para usar en las demás vistas y tablas
     window.GestorPermisos = {
         obtenerSesion,
@@ -25,6 +37,17 @@
         puedeOperar: () => ["administrador", "usuario"].includes(obtenerRolActual()),
         registrarBorrado: (tipo, detalle, datos) => {
             const sesion = obtenerSesion() || {};
+            if (typeof window.HistorialBorradosManager === "function") {
+                const mgr = new window.HistorialBorradosManager("control_tiempos");
+                mgr.agregar({
+                    tipo, // "fila" | "tabla" | "contador"
+                    detalle,
+                    usuario: sesion.user || "desconocido",
+                    rol: sesion.rol || "sin_rol",
+                    datos
+                });
+                return;
+            }
             const historial = JSON.parse(localStorage.getItem("historial_borrados")) || [];
             historial.unshift({
                 id: Date.now(),
@@ -33,6 +56,7 @@
                 usuario: sesion.user || "desconocido",
                 rol: sesion.rol || "sin_rol",
                 fecha: new Date().toLocaleString(),
+                creadoEn: Date.now(),
                 datos
             });
             localStorage.setItem("historial_borrados", JSON.stringify(historial));
@@ -94,9 +118,10 @@
         if (btnSalir) {
             btnSalir.addEventListener("click", () => {
                 if (confirm("¿Estás seguro de que deseas salir del sistema?")) {
+                    guardarNombreAntesDeSalir();
                     localStorage.removeItem("sesion_activa");
                     localStorage.removeItem("sesion_usuario");
-                    window.location.href = "login.html";
+                    window.location.href = "login.html?salir=1";
                 }
             });
         }

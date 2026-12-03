@@ -8,7 +8,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!tbody) return;
 
     const INTERVALO_MS = 5000;
-    const URL_BACKEND_EXTERNO = "https://reprint-detail-managed-aruba.trycloudflare.com";
+    const URL_BACKEND_EXTERNO = "https://gesti-n-documento.onrender.com";
     // Ajusta estas rutas GET si tu ServidorWeb usa otro endpoint para listar contratos/documentos
     const RUTAS_GET_CONTRATOS = [
         "/api/clientes",

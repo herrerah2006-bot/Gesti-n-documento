@@ -1,0 +1,18 @@
+/* Estilos específicos para la vista de Reporte Diario */
+.reporte-modal-backdrop {
+    backdrop-filter: blur(1px);
+}
+
+.reporte-tabla-scroll::-webkit-scrollbar {
+    height: 7px;
+    width: 7px;
+}
+
+.reporte-tabla-scroll::-webkit-scrollbar-thumb {
+    background-color: #cbd5e1;
+    border-radius: 9999px;
+}
+
+.reporte-tabla-scroll::-webkit-scrollbar-track {
+    background-color: #f8fafc;
+}

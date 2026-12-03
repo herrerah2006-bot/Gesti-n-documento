@@ -9,41 +9,45 @@
         href="https://tse2.mm.bing.net/th/id/OIP.IWp2V_gPBVBZ0mD1gQvPfgAAAA?r=0&rs=1&pid=ImgDetMain&o=7&rm=3">
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="css/estilos.css">
-    <style>
-        .fondo-interactivo {
-            position: fixed;
-            inset: -120px;
-            background-image: url("https://itsanet.com/wp-content/uploads/2025/12/Dic-1.jpg");
-            background-size: cover;
-            background-position: center;
-            z-index: -1;
-            pointer-events: none;
-            transform: perspective(900px) translate3d(0px, 0px, 0) rotateX(0deg) rotateY(0deg) rotateZ(0deg) scale(1.2);
-            transition: transform 0.14s ease-out;
-            will-change: transform;
-        }
-
-        .fondo-interactivo::after {
-            content: "";
-            position: absolute;
-            inset: 0;
-            background: rgba(15, 23, 42, 0.52);
-        }
-
-        .luz-mouse {
-            position: fixed;
-            inset: 0;
-            z-index: -1;
-            pointer-events: none;
-            background: radial-gradient(circle 280px at var(--mx, 50%) var(--my, 50%), rgba(99, 102, 241, 0.28), transparent 72%);
-        }
-    </style>
+    <link rel="stylesheet" href="css/admin-usuarios.css">
+    <link rel="stylesheet" href="css/login.css">
 </head>
 
 <body class="bg-slate-900 h-screen flex items-center justify-center text-xs overflow-hidden">
 
     <div class="fondo-interactivo" id="fondoInteractivo"></div>
     <div class="luz-mouse" id="luzMouse"></div>
+
+    <!-- Splash del logo interactivo antes del login o registro -->
+    <section id="splashLogoOverlay" class="splash-logo-overlay" aria-label="Bienvenida con logo interactivo">
+        <div class="splash-logo-box space-y-4">
+            <div id="logoEscenario" class="logo-escenario" title="Toca o pasa el cursor sobre el logo">
+                <div class="logo-halo-brillo"></div>
+                <div class="logo-anillo-giratorio"></div>
+                <div id="logoInteractivo" class="logo-interactivo-item">
+                    <img src="https://tse2.mm.bing.net/th/id/OIP.IWp2V_gPBVBZ0mD1gQvPfgAAAA?r=0&rs=1&pid=ImgDetMain&o=7&rm=3"
+                        alt="Logo Centro de Gestión Documental">
+                </div>
+            </div>
+
+            <div class="space-y-1">
+                <p class="text-[10px] uppercase tracking-widest text-cyan-300 font-semibold">Toca el logo para girar</p>
+                <h2 class="text-base font-bold text-white">Centro de Gestión Documental</h2>
+                <p id="splashEstado" class="text-[11px] text-slate-300">Bienvenido al Centro de Gestión Documental</p>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-center gap-2 pt-1 w-full">
+                <button id="btnSaltarRegistro" type="button"
+                    class="px-3 py-1.5 rounded border border-cyan-400/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20 font-medium cursor-pointer">
+                    Ir a Registrarse
+                </button>
+                <button id="btnEntrarLogin" type="button"
+                    class="px-4 py-1.5 rounded bg-indigo-600 text-white hover:bg-indigo-500 font-semibold cursor-pointer">
+                    Entrar al Login
+                </button>
+            </div>
+        </div>
+    </section>
 
     <div class="bg-white/95 backdrop-blur-sm p-8 rounded-lg shadow-2xl w-96 border border-gray-200 relative z-10">
         <div class="text-center mb-6">
@@ -165,358 +169,9 @@
         </div>
     </div>
 
-    <script>
-        document.addEventListener("DOMContentLoaded", async () => {
-            const fondo = document.getElementById("fondoInteractivo");
-            const luzMouse = document.getElementById("luzMouse");
-
-            document.addEventListener("mousemove", (e) => {
-                const nx = (e.clientX / window.innerWidth) - 0.5;
-                const ny = (e.clientY / window.innerHeight) - 0.5;
-
-                if (fondo) {
-                    const x = nx * -85;
-                    const y = ny * -85;
-                    const rotY = nx * 14;
-                    const rotX = ny * -14;
-                    const rotZ = nx * 8;
-                    fondo.style.transform = `perspective(900px) translate3d(${x}px, ${y}px, 0) rotateX(${rotX}deg) rotateY(${rotY}deg) rotateZ(${rotZ}deg) scale(1.2)`;
-                }
-
-                if (luzMouse) {
-                    luzMouse.style.setProperty("--mx", `${e.clientX}px`);
-                    luzMouse.style.setProperty("--my", `${e.clientY}px`);
-                }
-            });
-
-            document.addEventListener("mouseleave", () => {
-                if (fondo) {
-                    fondo.style.transform = "perspective(900px) translate3d(0px, 0px, 0) rotateX(0deg) rotateY(0deg) rotateZ(0deg) scale(1.2)";
-                }
-            });
-
-            const formLogin = document.getElementById("formLogin");
-            const mensajeLoginError = document.getElementById("mensajeLoginError");
-
-            const btnRegistrar = document.getElementById("btnRegistrar");
-            const modalRegistro = document.getElementById("modalRegistro");
-            const btnCerrarModal = document.getElementById("btnCerrarModal");
-            const btnCancelarRegistro = document.getElementById("btnCancelarRegistro");
-            const formRegistro = document.getElementById("formRegistro");
-            const btnSolicitar = formRegistro.querySelector('button[type="submit"]');
-            const regRol = document.getElementById("regRol");
-
-            const modalAprobar = document.getElementById("modalAprobar");
-            const btnCerrarAprobar = document.getElementById("btnCerrarAprobar");
-            const btnCancelarAprobar = document.getElementById("btnCancelarAprobar");
-            const formAprobar = document.getElementById("formAprobar");
-            const aprCorreo = document.getElementById("aprCorreo");
-            const aprRol = document.getElementById("aprRol");
-            const aprUsuario = document.getElementById("aprUsuario");
-            const aprContrasena = document.getElementById("aprContrasena");
-            const btnConfirmarAprobar = document.getElementById("btnConfirmarAprobar");
-
-            const ROLES_VALIDOS = ["administrador", "usuario", "lector"];
-            const DESTINO_POST_LOGIN = "inicio.html";
-            const URL_BACKEND_EXTERNO = "https://reprint-detail-managed-aruba.trycloudflare.com";
-            let tokenAprobacionActual = "";
-
-            function obtenerUrlBaseBackend() {
-                if (URL_BACKEND_EXTERNO.trim()) {
-                    return URL_BACKEND_EXTERNO.trim().replace(/\/+$/, "");
-                }
-                if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
-                    return "http://localhost:3000";
-                }
-                return window.location.origin;
-            }
-
-            function derivarUsuarioDesdeCorreo(correo) {
-                if (!correo || !correo.includes("@")) return (correo || "").trim();
-                return correo.split("@")[0].trim();
-            }
-
-            function mostrarErrorLogin(texto) {
-                mensajeLoginError.textContent = texto;
-                mensajeLoginError.classList.remove("hidden");
-            }
-
-            function ocultarErrorLogin() {
-                mensajeLoginError.textContent = "";
-                mensajeLoginError.classList.add("hidden");
-            }
-
-            function esCorreoReal(correo) {
-                const limpio = correo.trim().toLowerCase();
-                const regexBasico = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,10}$/;
-                if (!regexBasico.test(limpio)) {
-                    return { valido: false, motivo: "El formato del correo electrónico no es válido." };
-                }
-
-                const [parteLocal, dominio] = limpio.split("@");
-                const dominiosFalsos = [
-                    "test.com", "prueba.com", "fake.com", "falso.com", "correo.com",
-                    "example.com", "ejemplo.com", "temp.com", "tempmail.com", "mailinator.com",
-                    "10minutemail.com", "guerrillamail.com", "yopmail.com", "asdf.com",
-                    "qwerty.com", "abc.com", "xyz.com", "ninguno.com", "no.com", "sin.com"
-                ];
-
-                if (dominiosFalsos.includes(dominio)) {
-                    return { valido: false, motivo: "No se permiten correos de prueba o dominios ficticios." };
-                }
-
-                const localesFalsos = ["test", "prueba", "fake", "falso", "asdf", "qwerty", "admin123", "correo", "sin correo", "no tiene", "123", "1234", "12345"];
-                if (localesFalsos.includes(parteLocal) || /^(.)\1{2,}$/.test(parteLocal)) {
-                    return { valido: false, motivo: "Ingrese un correo electrónico real y no un dato de prueba." };
-                }
-
-                const tld = dominio.split(".").pop();
-                if (["test", "local", "invalid", "example", "fake"].includes(tld)) {
-                    return { valido: false, motivo: "El dominio del correo no parece real." };
-                }
-
-                return { valido: true, correo: limpio };
-            }
-
-            function abrirModal() {
-                formRegistro.reset();
-                modalRegistro.classList.remove("hidden");
-                modalRegistro.classList.add("flex");
-                document.getElementById("regCorreo").focus();
-            }
-
-            function cerrarModal() {
-                modalRegistro.classList.add("hidden");
-                modalRegistro.classList.remove("flex");
-            }
-
-            function cerrarModalAprobar() {
-                modalAprobar.classList.add("hidden");
-                modalAprobar.classList.remove("flex");
-            }
-
-            function completarIngreso(usuarioData, debeCambiarClave) {
-                const rolReal = ROLES_VALIDOS.includes(usuarioData.rol) ? usuarioData.rol : "usuario";
-                localStorage.setItem("sesion_activa", "true");
-                localStorage.setItem("sesion_usuario", JSON.stringify({
-                    user: usuarioData.user,
-                    email: usuarioData.email,
-                    rol: rolReal,
-                    usuarioBloqueado: true,
-                    debeCambiarClave: Boolean(debeCambiarClave)
-                }));
-                window.location.href = DESTINO_POST_LOGIN;
-            }
-
-            const params = new URLSearchParams(window.location.search);
-
-            // 1. Activar cuenta en MySQL si viene activarToken desde el correo del usuario
-            const activarTokenUrl = (params.get("activarToken") || "").trim();
-            if (activarTokenUrl) {
-                mostrarErrorLogin("Activando cuenta y guardando en MySQL...");
-                try {
-                    const respAct = await fetch(`${obtenerUrlBaseBackend()}/api/usuarios/activar`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ token: activarTokenUrl })
-                    });
-                    const dataAct = await respAct.json().catch(() => ({}));
-                    window.history.replaceState({}, document.title, window.location.pathname);
-
-                    if (!respAct.ok || dataAct.status !== "success") {
-                        mostrarErrorLogin(`⚠ ${dataAct.mensaje || "El enlace de activación no es válido o ya fue usado."}`);
-                    } else {
-                        alert(`✔ ${dataAct.mensaje || "Cuenta activada en MySQL."}`);
-                        completarIngreso({
-                            user: dataAct.usuario,
-                            email: dataAct.correo,
-                            rol: dataAct.rol
-                        }, dataAct.debeCambiarClave !== false);
-                        return;
-                    }
-                } catch (err) {
-                    console.error("Error al activar cuenta:", err);
-                    window.history.replaceState({}, document.title, window.location.pathname);
-                    mostrarErrorLogin("⚠ No se pudo conectar con el servidor para activar la cuenta.");
-                }
-            }
-
-            // 2. Detectar si viene desde el enlace de aprobación del correo del administrador
-            const tokenUrl = (params.get("aprobarToken") || "").trim();
-            if (tokenUrl) {
-                tokenAprobacionActual = tokenUrl;
-                try {
-                    const resp = await fetch(`${obtenerUrlBaseBackend()}/api/usuarios/solicitud?token=${encodeURIComponent(tokenUrl)}`);
-                    const data = await resp.json().catch(() => ({}));
-                    if (!resp.ok || data.status !== "success") {
-                        alert(`⚠ ${data.mensaje || "La solicitud no es válida o ya fue aprobada."}`);
-                    } else {
-                        aprCorreo.textContent = data.correo;
-                        aprRol.textContent = data.rol;
-                        formAprobar.reset();
-                        aprUsuario.value = derivarUsuarioDesdeCorreo(data.correo);
-                        aprContrasena.value = data.contrasenaTemporal || "";
-                        modalAprobar.classList.remove("hidden");
-                        modalAprobar.classList.add("flex");
-                        btnConfirmarAprobar.focus();
-                    }
-                } catch (err) {
-                    console.error("Error al cargar solicitud:", err);
-                    alert("⚠ No se pudo cargar la solicitud desde el servidor.");
-                }
-            }
-
-            btnRegistrar.addEventListener("click", abrirModal);
-            btnCerrarModal.addEventListener("click", cerrarModal);
-            btnCancelarRegistro.addEventListener("click", cerrarModal);
-
-            btnCerrarAprobar.addEventListener("click", cerrarModalAprobar);
-            btnCancelarAprobar.addEventListener("click", cerrarModalAprobar);
-
-            formAprobar.addEventListener("submit", async (e) => {
-                e.preventDefault();
-                const usuarioAsignado = aprUsuario.value.trim() || derivarUsuarioDesdeCorreo(aprCorreo.textContent);
-
-                if (!tokenAprobacionActual) {
-                    alert("⚠ Token de aprobación no encontrado.");
-                    return;
-                }
-
-                if (!usuarioAsignado) {
-                    alert("⚠ No se pudo obtener un nombre de usuario desde el correo.");
-                    return;
-                }
-
-                btnConfirmarAprobar.disabled = true;
-                btnConfirmarAprobar.textContent = "Aprobando...";
-
-                try {
-                    const resp = await fetch(`${obtenerUrlBaseBackend()}/api/usuarios/aprobar`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                            token: tokenAprobacionActual,
-                            usuario: usuarioAsignado
-                        })
-                    });
-
-                    const data = await resp.json().catch(() => ({}));
-                    if (!resp.ok || data.status !== "success") {
-                        alert(`⚠ ${data.mensaje || "No se pudo aprobar la solicitud."}`);
-                        return;
-                    }
-
-                    cerrarModalAprobar();
-                    window.history.replaceState({}, document.title, window.location.pathname);
-                    alert(`✔ ${data.mensaje}`);
-                } catch (err) {
-                    console.error("Error al aprobar solicitud:", err);
-                    alert("⚠ Error de conexión con el servidor al aprobar.");
-                } finally {
-                    btnConfirmarAprobar.disabled = false;
-                    btnConfirmarAprobar.textContent = "Aprobar";
-                }
-            });
-
-            formLogin.addEventListener("submit", async (e) => {
-                e.preventDefault();
-                const userIngresado = document.getElementById("usuario").value.trim();
-                const passIngresado = document.getElementById("password").value.trim();
-
-                ocultarErrorLogin();
-
-                try {
-                    const resp = await fetch(`${obtenerUrlBaseBackend()}/api/usuarios/login`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                            usuario: userIngresado,
-                            contrasena: passIngresado
-                        })
-                    });
-
-                    const data = await resp.json().catch(() => ({}));
-
-                    if (data.motivo === "inactivo" || Number(data.activo) === 0) {
-                        mostrarErrorLogin("⚠ Usuario no activo.");
-                        return;
-                    }
-
-                    if (!resp.ok || data.status !== "success" || Number(data.activo) !== 1) {
-                        mostrarErrorLogin("⚠ Credenciales incorrectas.");
-                        return;
-                    }
-
-                    const rolReal = ROLES_VALIDOS.includes(data.rol) ? data.rol : "usuario";
-                    const usuarioData = {
-                        user: data.usuario,
-                        email: data.correo,
-                        rol: rolReal
-                    };
-
-                    completarIngreso(usuarioData, data.debeCambiarClave === true);
-                } catch (err) {
-                    console.error("Error al iniciar sesión:", err);
-                    mostrarErrorLogin("⚠ No se pudo conectar con el servidor.");
-                }
-            });
-
-            formRegistro.addEventListener("submit", async (e) => {
-                e.preventDefault();
-                const correoInput = document.getElementById("regCorreo").value.trim();
-                const nuevoRol = regRol.value;
-
-                const validacionCorreo = esCorreoReal(correoInput);
-                if (!validacionCorreo.valido) {
-                    alert(`⚠ ${validacionCorreo.motivo}`);
-                    return;
-                }
-
-                if (!ROLES_VALIDOS.includes(nuevoRol)) {
-                    alert("⚠ Seleccione un rol válido (administrador, usuario o lector).");
-                    return;
-                }
-
-                const payload = {
-                    correo: validacionCorreo.correo,
-                    rol: nuevoRol
-                };
-
-                if (btnSolicitar) {
-                    btnSolicitar.disabled = true;
-                    btnSolicitar.textContent = "Enviando...";
-                }
-
-                try {
-                    const urlBackend = `${obtenerUrlBaseBackend()}/api/usuarios/registro`;
-
-                    const resp = await fetch(urlBackend, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify(payload)
-                    });
-
-                    const data = await resp.json().catch(() => ({}));
-
-                    if (!resp.ok) {
-                        alert(`⚠ ${data.mensaje || "No se pudo enviar la solicitud."}`);
-                        return;
-                    }
-
-                    cerrarModal();
-                    alert(`✔ Solicitud enviada para "${validacionCorreo.correo}" con rol "${nuevoRol}". Queda pendiente de aprobación.`);
-                } catch (err) {
-                    console.error("Error al conectar con el backend:", err);
-                    alert("⚠ Error de conexión con el servidor. Verifica que el backend esté encendido.");
-                } finally {
-                    if (btnSolicitar) {
-                        btnSolicitar.disabled = false;
-                        btnSolicitar.textContent = "Solicitar";
-                    }
-                }
-            });
-        });
-    </script>
+    
+    <script src="js/clase-madre.js"></script>
+    <script src="js/login.js"></script> 
 </body>
 
 </html>

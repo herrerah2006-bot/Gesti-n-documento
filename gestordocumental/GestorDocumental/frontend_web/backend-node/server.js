@@ -138,16 +138,12 @@ async function enviarCorreoConResultado(para, asunto, texto) {
   }
 }
 
-function enviarCorreoAsync(para, asunto, texto) {
-  enviarCorreoConResultado(para, asunto, texto);
-}
-
 function normalizarEntero(valor, porDefecto = 0) {
   const num = parseInt(valor, 10);
   return Number.isNaN(num) ? porDefecto : num;
 }
 
-// NUEVO: Soporta GOOGLE_CREDENTIALS_JSON (ideal para nube) o archivo service-account.json
+// Soporta GOOGLE_CREDENTIALS_JSON (ideal para nube) o archivo service-account.json
 function crearClienteDrive() {
   const scopes = ['https://www.googleapis.com/auth/drive.readonly'];
 
@@ -172,7 +168,7 @@ function crearClienteDrive() {
   return google.drive({ version: 'v3', auth });
 }
 
-// NUEVO: Endpoint de salud para verificar conexión a MySQL en la nube
+// Endpoint de salud para verificar conexión a MySQL en la nube
 app.get('/api/health', async (req, res) => {
   try {
     await pool.query('SELECT 1');
@@ -326,7 +322,7 @@ app.delete('/api/usuarios/:id', async (req, res) => {
       mensaje: 'Usuario eliminado correctamente.',
     });
   } catch (err) {
-    console.error('❌ [DELETE /api/usuarios/${id}] Error al eliminar usuario:', err);
+    console.error(`❌ [DELETE /api/usuarios/${id}] Error al eliminar usuario:`, err);
     return res.status(500).json({
       status: 'error',
       mensaje: 'Error al eliminar usuario en MySQL.',
@@ -401,7 +397,21 @@ app.post('/api/usuarios/registro', async (req, res) => {
       `Rol solicitado: ${rol}\n\n` +
       `Aprobar solicitud aquí:\n${enlaceAprobacion}\n`;
 
-    enviarCorreoAsync(CORREO_ADMIN_DESTINO, `Nueva solicitud de acceso - ${rol}`, cuerpoAdmin);
+    const envioAdmin = await enviarCorreoConResultado(
+      CORREO_ADMIN_DESTINO,
+      `Nueva solicitud de acceso - ${rol}`,
+      cuerpoAdmin
+    );
+
+    if (!envioAdmin.ok) {
+      SOLICITUDES_PENDIENTES.delete(token);
+      console.error(`❌ [REGISTRO] No se pudo enviar correo al admin (${CORREO_ADMIN_DESTINO}): ${envioAdmin.motivo}`);
+      return res.status(502).json({
+        status: 'error',
+        mensaje: `No se pudo enviar el correo al administrador (${envioAdmin.motivo}).`,
+      });
+    }
+
     console.log(`✔ [REGISTRO] Correo válido. Solicitud pendiente creada (${correo} -> ${rol}) y enviada a ${CORREO_ADMIN_DESTINO}`);
 
     return res.status(200).json({
