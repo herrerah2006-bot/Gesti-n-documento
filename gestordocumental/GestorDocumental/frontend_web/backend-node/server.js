@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://gestor-documental-teal.vercel.app';
 const CORREO_ADMIN_DESTINO = process.env.ADMIN_EMAIL || 'ygx890@gmail.com';
 const SMTP_HOST = process.env.SMTP_HOST || 'smtp.gmail.com';
-const SMTP_PORT = Number(process.env.SMTP_PORT || 465);
+const SMTP_PORT = Number(process.env.SMTP_PORT || "");
 const SMTP_USER = process.env.SMTP_USER || '';
 const SMTP_PASS = process.env.SMTP_PASS || '';
 const MAX_ADMINISTRADORES = 3;
@@ -125,7 +125,7 @@ async function enviarCorreoConResultado(para, asunto, texto) {
   try {
     const esSeguro = process.env.SMTP_SECURE
       ? process.env.SMTP_SECURE === 'true'
-      : SMTP_PORT === 465;
+      : SMTP_PORT ==="" ;
 
     const transporter = nodemailer.createTransport({
       host: SMTP_HOST,
