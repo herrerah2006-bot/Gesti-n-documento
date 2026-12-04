@@ -22,6 +22,14 @@ const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnO
 
 const SOLICITUDES_PENDIENTES = new Map();
 
+function conTimeout(promesa, ms, mensajeError = 'La operación tardó demasiado tiempo.') {
+  let timer;
+  const timeoutPromesa = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(mensajeError)), ms);
+  });
+  return Promise.race([promesa, timeoutPromesa]).finally(() => clearTimeout(timer));
+}
+
 app.use(
   cors({
     origin: [
@@ -51,6 +59,7 @@ const pool = mysql.createPool({
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
+  connectTimeout: 15000,
   ssl: usarSsl ? { rejectUnauthorized: false } : undefined,
 });
 
@@ -92,12 +101,12 @@ async function verificarCorreoExistente(correo) {
 
   const dominio = email.split('@')[1];
   try {
-    const mxRecords = await dns.resolveMx(dominio);
+    const mxRecords = await conTimeout(dns.resolveMx(dominio), 6000, 'Timeout al consultar DNS MX.');
     if (!mxRecords || !mxRecords.length) {
       return { existe: false, motivo: `El dominio "${dominio}" no tiene registros MX.` };
     }
   } catch {
-    return { existe: false, motivo: `No se encontró el dominio o servidor de correo para "${dominio}".` };
+    return { existe: false, motivo: `No se pudo verificar el dominio "${dominio}" a tiempo.` };
   }
 
   return { existe: true };
@@ -114,22 +123,34 @@ async function enviarCorreoConResultado(para, asunto, texto) {
   }
 
   try {
+    const esSeguro = process.env.SMTP_SECURE
+      ? process.env.SMTP_SECURE === 'true'
+      : SMTP_PORT === 465;
+
     const transporter = nodemailer.createTransport({
       host: SMTP_HOST,
       port: SMTP_PORT,
-      secure: SMTP_PORT === 465,
+      secure: esSeguro,
       auth: {
         user: SMTP_USER,
         pass: SMTP_PASS,
       },
+      connectionTimeout: 15000,
+      greetingTimeout: 12000,
+      socketTimeout: 18000,
     });
 
-    await transporter.sendMail({
-      from: SMTP_USER,
-      to: para,
-      subject: asunto,
-      text: texto,
-    });
+    await conTimeout(
+      transporter.sendMail({
+        from: SMTP_USER,
+        to: para,
+        subject: asunto,
+        text: texto,
+      }),
+      20000,
+      'Tiempo de espera agotado al enviar correo SMTP.'
+    );
+
     console.log(`✔ [SMTP] Correo enviado a ${para} | Asunto: "${asunto}"`);
     return { ok: true };
   } catch (err) {
@@ -171,7 +192,7 @@ function crearClienteDrive() {
 // Endpoint de salud para verificar conexión a MySQL en la nube
 app.get('/api/health', async (req, res) => {
   try {
-    await pool.query('SELECT 1');
+    await conTimeout(pool.query('SELECT 1'), 8000, 'Timeout en consulta de salud a MySQL.');
     return res.status(200).json({
       status: 'ok',
       db: 'conectada',
@@ -192,8 +213,12 @@ app.get('/api/health', async (req, res) => {
 app.get('/api/usuarios', async (req, res) => {
   console.log('👥 [GET /api/usuarios] Consultando usuarios en MySQL...');
   try {
-    const [rows] = await pool.query(
-      'SELECT id, usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave, fecha_creacion FROM usuarios ORDER BY id ASC'
+    const [rows] = await conTimeout(
+      pool.query(
+        'SELECT id, usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave, fecha_creacion FROM usuarios ORDER BY id ASC'
+      ),
+      12000,
+      'Timeout al consultar usuarios en MySQL.'
     );
     console.log(`✔ [GET /api/usuarios] Devueltos ${rows.length} usuarios.`);
     return res.status(200).json(rows);
@@ -201,7 +226,7 @@ app.get('/api/usuarios', async (req, res) => {
     console.error('❌ [GET /api/usuarios] Error al consultar usuarios:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al consultar usuarios en MySQL.',
+      mensaje: 'Error o lentitud al consultar usuarios en MySQL.',
     });
   }
 });
@@ -224,9 +249,13 @@ app.post('/api/usuarios', async (req, res) => {
 
   try {
     const correoFinal = correo || `${usuarioCedula.toLowerCase().replace(/\s+/g, '')}@gestor.local`;
-    const [result] = await pool.query(
-      'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave) VALUES (?, ?, ?, ?, ?, 0)',
-      [usuarioCedula, correoFinal, contrasena, rol, activo]
+    const [result] = await conTimeout(
+      pool.query(
+        'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave) VALUES (?, ?, ?, ?, ?, 0)',
+        [usuarioCedula, correoFinal, contrasena, rol, activo]
+      ),
+      12000,
+      'Timeout al crear usuario en MySQL.'
     );
     console.log(`✔ [POST /api/usuarios] Usuario "${usuarioCedula}" creado con ID ${result.insertId}.`);
     return res.status(201).json({
@@ -241,7 +270,7 @@ app.post('/api/usuarios', async (req, res) => {
     console.error('❌ [POST /api/usuarios] Error al crear usuario:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al crear usuario en MySQL.',
+      mensaje: 'Error o lentitud al crear usuario en MySQL.',
     });
   }
 });
@@ -266,9 +295,13 @@ app.put('/api/usuarios/:id', async (req, res) => {
 
   try {
     const correoFinal = correo || `${usuarioCedula.toLowerCase().replace(/\s+/g, '')}@gestor.local`;
-    const [result] = await pool.query(
-      'UPDATE usuarios SET usuario_cedula = ?, correo = ?, contrasena = ?, rol = ?, activo = ? WHERE id = ?',
-      [usuarioCedula, correoFinal, contrasena, rol, activo, id]
+    const [result] = await conTimeout(
+      pool.query(
+        'UPDATE usuarios SET usuario_cedula = ?, correo = ?, contrasena = ?, rol = ?, activo = ? WHERE id = ?',
+        [usuarioCedula, correoFinal, contrasena, rol, activo, id]
+      ),
+      12000,
+      'Timeout al actualizar usuario en MySQL.'
     );
 
     if (!result || result.affectedRows === 0) {
@@ -309,7 +342,11 @@ app.delete('/api/usuarios/:id', async (req, res) => {
   }
 
   try {
-    const [result] = await pool.query('DELETE FROM usuarios WHERE id = ?', [id]);
+    const [result] = await conTimeout(
+      pool.query('DELETE FROM usuarios WHERE id = ?', [id]),
+      12000,
+      'Timeout al eliminar usuario en MySQL.'
+    );
     if (!result || result.affectedRows === 0) {
       return res.status(404).json({
         status: 'error',
@@ -325,7 +362,7 @@ app.delete('/api/usuarios/:id', async (req, res) => {
     console.error(`❌ [DELETE /api/usuarios/${id}] Error al eliminar usuario:`, err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al eliminar usuario en MySQL.',
+      mensaje: 'Error o lentitud al eliminar usuario en MySQL.',
     });
   }
 });
@@ -354,9 +391,10 @@ app.post('/api/usuarios/registro', async (req, res) => {
       });
     }
 
-    const [existeRows] = await pool.query(
-      'SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(correo) = LOWER(?)',
-      [correo]
+    const [existeRows] = await conTimeout(
+      pool.query('SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(correo) = LOWER(?)', [correo]),
+      12000,
+      'Timeout al consultar correo en MySQL.'
     );
     if (existeRows[0].total > 0) {
       console.log(`⚠ [REGISTRO] Correo ya registrado en MySQL: ${correo}`);
@@ -367,8 +405,10 @@ app.post('/api/usuarios/registro', async (req, res) => {
     }
 
     if (rol === 'administrador') {
-      const [adminRows] = await pool.query(
-        "SELECT COUNT(*) AS total FROM usuarios WHERE rol = 'administrador'"
+      const [adminRows] = await conTimeout(
+        pool.query("SELECT COUNT(*) AS total FROM usuarios WHERE rol = 'administrador'"),
+        12000,
+        'Timeout al consultar administradores en MySQL.'
       );
       if (adminRows[0].total >= MAX_ADMINISTRADORES) {
         console.log('⚠ [REGISTRO] Límite máximo de administradores alcanzado.');
@@ -422,7 +462,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
     console.error('❌ [REGISTRO] Error en /api/usuarios/registro:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error en base de datos al procesar la solicitud.',
+      mensaje: err.message || 'Error o lentitud al procesar la solicitud.',
     });
   }
 });
@@ -474,9 +514,10 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
   }
 
   try {
-    const [correoRows] = await pool.query(
-      'SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(correo) = LOWER(?)',
-      [solicitud.correo]
+    const [correoRows] = await conTimeout(
+      pool.query('SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(correo) = LOWER(?)', [solicitud.correo]),
+      12000,
+      'Timeout al verificar correo en MySQL.'
     );
     if (correoRows[0].total > 0) {
       SOLICITUDES_PENDIENTES.delete(token);
@@ -487,9 +528,10 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       });
     }
 
-    const [userRows] = await pool.query(
-      'SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(usuario_cedula) = LOWER(?)',
-      [usuarioAsignado]
+    const [userRows] = await conTimeout(
+      pool.query('SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(usuario_cedula) = LOWER(?)', [usuarioAsignado]),
+      12000,
+      'Timeout al verificar usuario en MySQL.'
     );
     if (userRows[0].total > 0) {
       console.log(`⚠ [APROBAR] Nombre de usuario ya en uso: ${usuarioAsignado}`);
@@ -500,8 +542,10 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
     }
 
     if (solicitud.rol === 'administrador') {
-      const [adminRows] = await pool.query(
-        "SELECT COUNT(*) AS total FROM usuarios WHERE rol = 'administrador'"
+      const [adminRows] = await conTimeout(
+        pool.query("SELECT COUNT(*) AS total FROM usuarios WHERE rol = 'administrador'"),
+        12000,
+        'Timeout al verificar límite de administradores.'
       );
       if (adminRows[0].total >= MAX_ADMINISTRADORES) {
         console.log('⚠ [APROBAR] Límite máximo de administradores alcanzado.');
@@ -557,7 +601,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
     console.error('❌ [APROBAR] Error en /api/usuarios/aprobar:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error en base de datos al aprobar la solicitud.',
+      mensaje: err.message || 'Error o lentitud al aprobar la solicitud.',
     });
   }
 });
@@ -577,9 +621,10 @@ app.post('/api/usuarios/activar', async (req, res) => {
   }
 
   try {
-    const [correoRows] = await pool.query(
-      'SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(correo) = LOWER(?)',
-      [solicitud.correo]
+    const [correoRows] = await conTimeout(
+      pool.query('SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(correo) = LOWER(?)', [solicitud.correo]),
+      12000,
+      'Timeout al verificar correo en MySQL.'
     );
     if (correoRows[0].total > 0) {
       SOLICITUDES_PENDIENTES.delete(token);
@@ -593,9 +638,13 @@ app.post('/api/usuarios/activar', async (req, res) => {
       });
     }
 
-    await pool.query(
-      'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave) VALUES (?, ?, ?, ?, 1, 1)',
-      [solicitud.usuarioAsignado, solicitud.correo, solicitud.contrasenaTemporal, solicitud.rol]
+    await conTimeout(
+      pool.query(
+        'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave) VALUES (?, ?, ?, ?, 1, 1)',
+        [solicitud.usuarioAsignado, solicitud.correo, solicitud.contrasenaTemporal, solicitud.rol]
+      ),
+      12000,
+      'Timeout al activar usuario en MySQL.'
     );
 
     SOLICITUDES_PENDIENTES.delete(token);
@@ -613,7 +662,7 @@ app.post('/api/usuarios/activar', async (req, res) => {
     console.error('❌ [ACTIVAR] Error al insertar usuario en MySQL:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error en base de datos al activar la cuenta.',
+      mensaje: err.message || 'Error o lentitud al activar la cuenta.',
     });
   }
 });
@@ -634,9 +683,13 @@ async function manejarLogin(req, res) {
   }
 
   try {
-    const [rows] = await pool.query(
-      'SELECT usuario_cedula, correo, rol, activo, debe_cambiar_clave FROM usuarios WHERE (usuario_cedula = ? OR LOWER(correo) = LOWER(?)) AND contrasena = ? LIMIT 1',
-      [usuarioIngresado, usuarioIngresado, contrasenaIngresada]
+    const [rows] = await conTimeout(
+      pool.query(
+        'SELECT usuario_cedula, correo, rol, activo, debe_cambiar_clave FROM usuarios WHERE (usuario_cedula = ? OR LOWER(correo) = LOWER(?)) AND contrasena = ? LIMIT 1',
+        [usuarioIngresado, usuarioIngresado, contrasenaIngresada]
+      ),
+      12000,
+      'Timeout al validar credenciales en MySQL.'
     );
 
     if (!rows.length) {
@@ -673,7 +726,7 @@ async function manejarLogin(req, res) {
     return res.status(500).json({
       status: 'error',
       motivo: 'servidor',
-      mensaje: 'Error al validar credenciales.',
+      mensaje: err.message || 'Error o lentitud al validar credenciales.',
     });
   }
 }
@@ -697,9 +750,13 @@ app.post('/api/usuarios/cambiar-clave', async (req, res) => {
   }
 
   try {
-    const [rows] = await pool.query(
-      'SELECT id FROM usuarios WHERE usuario_cedula = ? AND contrasena = ? AND activo = 1 LIMIT 1',
-      [usuario, claveActual]
+    const [rows] = await conTimeout(
+      pool.query('SELECT id FROM usuarios WHERE usuario_cedula = ? AND contrasena = ? AND activo = 1 LIMIT 1', [
+        usuario,
+        claveActual,
+      ]),
+      12000,
+      'Timeout al verificar contraseña actual.'
     );
 
     if (!rows.length) {
@@ -710,9 +767,10 @@ app.post('/api/usuarios/cambiar-clave', async (req, res) => {
       });
     }
 
-    await pool.query(
-      'UPDATE usuarios SET contrasena = ?, debe_cambiar_clave = 0 WHERE id = ?',
-      [nuevaClave, rows[0].id]
+    await conTimeout(
+      pool.query('UPDATE usuarios SET contrasena = ?, debe_cambiar_clave = 0 WHERE id = ?', [nuevaClave, rows[0].id]),
+      12000,
+      'Timeout al actualizar contraseña en MySQL.'
     );
 
     console.log(`✔ [CAMBIAR-CLAVE] Contraseña actualizada en MySQL para "${usuario}".`);
@@ -724,7 +782,7 @@ app.post('/api/usuarios/cambiar-clave', async (req, res) => {
     console.error('❌ [CAMBIAR-CLAVE] Error en /api/usuarios/cambiar-clave:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error en base de datos al actualizar contraseña.',
+      mensaje: err.message || 'Error o lentitud al actualizar contraseña.',
     });
   }
 });
@@ -733,10 +791,14 @@ app.post('/api/usuarios/cambiar-clave', async (req, res) => {
 app.get('/api/clientes', async (req, res) => {
   console.log('📄 [GET /api/clientes] Consultando documentos en MySQL...');
   try {
-    const [rows] = await pool.query(
-      `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id,
-              observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, drive_url, usuario_indexo
-       FROM documentos ORDER BY id DESC`
+    const [rows] = await conTimeout(
+      pool.query(
+        `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id,
+                observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, drive_url, usuario_indexo
+         FROM documentos ORDER BY id DESC`
+      ),
+      15000,
+      'Timeout al consultar documentos en MySQL.'
     );
 
     const data = rows.map((r) => ({
@@ -762,7 +824,7 @@ app.get('/api/clientes', async (req, res) => {
     console.error('❌ [GET /api/clientes] Error al consultar documentos en MySQL:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al consultar documentos en MySQL.',
+      mensaje: err.message || 'Error o lentitud al consultar documentos en MySQL.',
     });
   }
 });
@@ -779,24 +841,28 @@ app.post('/api/clientes', async (req, res) => {
   });
 
   try {
-    const [result] = await pool.query(
-      `INSERT INTO documentos
-        (no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id, observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, drive_url, usuario_indexo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        String(body.nroContrato || '').trim(),
-        String(body.fechaProceso || '').trim(),
-        String(body.fechaContrato || '').trim(),
-        String(body.nroDistribuidor || '').trim(),
-        String(body.nombreCliente || '').trim(),
-        String(body.observaciones || '').trim(),
-        String(body.nombreEmpresa || '').trim(),
-        String(body.codigoEmpresa || '').trim(),
-        String(body.areaEmpresa || '').trim(),
-        String(body.archivo || '').trim(),
-        String(body.driveUrl || '').trim(),
-        usuarioIndexo,
-      ]
+    const [result] = await conTimeout(
+      pool.query(
+        `INSERT INTO documentos
+          (no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id, observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, drive_url, usuario_indexo)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          String(body.nroContrato || '').trim(),
+          String(body.fechaProceso || '').trim(),
+          String(body.fechaContrato || '').trim(),
+          String(body.nroDistribuidor || '').trim(),
+          String(body.nombreCliente || '').trim(),
+          String(body.observaciones || '').trim(),
+          String(body.nombreEmpresa || '').trim(),
+          String(body.codigoEmpresa || '').trim(),
+          String(body.areaEmpresa || '').trim(),
+          String(body.archivo || '').trim(),
+          String(body.driveUrl || '').trim(),
+          usuarioIndexo,
+        ]
+      ),
+      15000,
+      'Timeout al guardar documento en MySQL.'
     );
 
     console.log(`✔ [POST /api/clientes] Documento "${body.nroContrato || ''}" guardado en MySQL con ID ${result.insertId}.`);
@@ -809,7 +875,7 @@ app.post('/api/clientes', async (req, res) => {
     console.error('❌ [POST /api/clientes] Error en POST /api/clientes:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al guardar documento en MySQL.',
+      mensaje: err.message || 'Error o lentitud al guardar documento en MySQL.',
     });
   }
 });
@@ -827,26 +893,30 @@ app.put('/api/clientes/:id', async (req, res) => {
   }
 
   try {
-    const [result] = await pool.query(
-      `UPDATE documentos
-       SET no_folio = ?, fecha_proceso = ?, fecha_contrato = ?, distribuidor_id = ?,
-           cliente_id = ?, observaciones = ?, nombre_empresa = ?, codigo_empresa = ?,
-           area_empresa = ?, archivo = ?, drive_url = ?
-       WHERE id = ?`,
-      [
-        String(body.nroContrato || '').trim(),
-        String(body.fechaProceso || '').trim(),
-        String(body.fechaContrato || '').trim(),
-        String(body.nroDistribuidor || '').trim(),
-        String(body.nombreCliente || '').trim(),
-        String(body.observaciones || '').trim(),
-        String(body.nombreEmpresa || '').trim(),
-        String(body.codigoEmpresa || '').trim(),
-        String(body.areaEmpresa || '').trim(),
-        String(body.archivo || '').trim(),
-        String(body.driveUrl || '').trim(),
-        id,
-      ]
+    const [result] = await conTimeout(
+      pool.query(
+        `UPDATE documentos
+         SET no_folio = ?, fecha_proceso = ?, fecha_contrato = ?, distribuidor_id = ?,
+             cliente_id = ?, observaciones = ?, nombre_empresa = ?, codigo_empresa = ?,
+             area_empresa = ?, archivo = ?, drive_url = ?
+         WHERE id = ?`,
+        [
+          String(body.nroContrato || '').trim(),
+          String(body.fechaProceso || '').trim(),
+          String(body.fechaContrato || '').trim(),
+          String(body.nroDistribuidor || '').trim(),
+          String(body.nombreCliente || '').trim(),
+          String(body.observaciones || '').trim(),
+          String(body.nombreEmpresa || '').trim(),
+          String(body.codigoEmpresa || '').trim(),
+          String(body.areaEmpresa || '').trim(),
+          String(body.archivo || '').trim(),
+          String(body.driveUrl || '').trim(),
+          id,
+        ]
+      ),
+      15000,
+      'Timeout al actualizar documento en MySQL.'
     );
 
     if (!result || result.affectedRows === 0) {
@@ -865,7 +935,7 @@ app.put('/api/clientes/:id', async (req, res) => {
     console.error(`❌ [PUT /api/clientes/${id}] Error al actualizar en MySQL:`, err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al actualizar documento en MySQL.',
+      mensaje: err.message || 'Error o lentitud al actualizar documento en MySQL.',
     });
   }
 });
@@ -882,13 +952,18 @@ app.delete('/api/clientes/:id', async (req, res) => {
   }
 
   try {
-    const [docRows] = await pool.query(
-      'SELECT fecha_proceso FROM documentos WHERE id = ? LIMIT 1',
-      [id]
+    const [docRows] = await conTimeout(
+      pool.query('SELECT fecha_proceso FROM documentos WHERE id = ? LIMIT 1', [id]),
+      12000,
+      'Timeout al consultar documento antes de eliminar.'
     );
     const fechaDoc = docRows?.[0]?.fecha_proceso ? String(docRows[0].fecha_proceso).trim() : '';
 
-    const [result] = await pool.query('DELETE FROM documentos WHERE id = ?', [id]);
+    const [result] = await conTimeout(
+      pool.query('DELETE FROM documentos WHERE id = ?', [id]),
+      12000,
+      'Timeout al eliminar documento en MySQL.'
+    );
     if (!result || result.affectedRows === 0) {
       return res.status(404).json({
         status: 'error',
@@ -900,16 +975,22 @@ app.delete('/api/clientes/:id', async (req, res) => {
     if (fechaDoc) {
       const partes = fechaDoc.split('-');
       const fechaLatam = partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : fechaDoc;
-      const [rowsFecha] = await pool.query(
-        'SELECT id, cantidad_2 FROM control_tiempos WHERE fecha_turno LIKE ? OR fecha_turno LIKE ? ORDER BY id DESC LIMIT 1',
-        [`%${fechaDoc}%`, `%${fechaLatam}%`]
+      const [rowsFecha] = await conTimeout(
+        pool.query(
+          'SELECT id, cantidad_2 FROM control_tiempos WHERE fecha_turno LIKE ? OR fecha_turno LIKE ? ORDER BY id DESC LIMIT 1',
+          [`%${fechaDoc}%`, `%${fechaLatam}%`]
+        ),
+        12000,
+        'Timeout al consultar control_tiempos.'
       );
       targetRows = rowsFecha;
     }
 
     if (!targetRows.length) {
-      const [rowsUltimo] = await pool.query(
-        'SELECT id, cantidad_2 FROM control_tiempos ORDER BY id DESC LIMIT 1'
+      const [rowsUltimo] = await conTimeout(
+        pool.query('SELECT id, cantidad_2 FROM control_tiempos ORDER BY id DESC LIMIT 1'),
+        12000,
+        'Timeout al consultar último registro de control_tiempos.'
       );
       targetRows = rowsUltimo;
     }
@@ -917,7 +998,11 @@ app.delete('/api/clientes/:id', async (req, res) => {
     if (targetRows.length > 0) {
       const fila = targetRows[0];
       const nuevaCantidad2 = Math.max(0, normalizarEntero(fila.cantidad_2, 0) - 1);
-      await pool.query('UPDATE control_tiempos SET cantidad_2 = ? WHERE id = ?', [nuevaCantidad2, fila.id]);
+      await conTimeout(
+        pool.query('UPDATE control_tiempos SET cantidad_2 = ? WHERE id = ?', [nuevaCantidad2, fila.id]),
+        12000,
+        'Timeout al actualizar cantidad_2.'
+      );
       console.log(`🔢 [DELETE /api/clientes/${id}] Descontado 1 en control_tiempos ID ${fila.id} -> cantidad_2: ${nuevaCantidad2}`);
     }
 
@@ -930,7 +1015,7 @@ app.delete('/api/clientes/:id', async (req, res) => {
     console.error(`❌ [DELETE /api/clientes/${id}] Error al eliminar de MySQL:`, err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al eliminar documento en MySQL.',
+      mensaje: err.message || 'Error o lentitud al eliminar documento en MySQL.',
     });
   }
 });
@@ -939,10 +1024,14 @@ app.delete('/api/clientes/:id', async (req, res) => {
 app.get('/api/control-tiempos', async (req, res) => {
   console.log('⏱ [GET /api/control-tiempos] Consultando control de tiempos...');
   try {
-    const [rows] = await pool.query(
-      `SELECT id, fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2,
-              hora_inicio_2, hora_fin_2, horas_porcentaje, horas_por_proceso, total_horas, fecha_creacion
-       FROM control_tiempos ORDER BY id DESC`
+    const [rows] = await conTimeout(
+      pool.query(
+        `SELECT id, fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2,
+                hora_inicio_2, hora_fin_2, horas_porcentaje, horas_por_proceso, total_horas, fecha_creacion
+         FROM control_tiempos ORDER BY id DESC`
+      ),
+      15000,
+      'Timeout al consultar control de tiempos.'
     );
     console.log(`✔ [GET /api/control-tiempos] Devueltos ${rows.length} registros.`);
     return res.status(200).json(rows);
@@ -950,7 +1039,7 @@ app.get('/api/control-tiempos', async (req, res) => {
     console.error('❌ [GET /api/control-tiempos] Error al consultar control de tiempos:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al consultar control de tiempos.',
+      mensaje: err.message || 'Error o lentitud al consultar control de tiempos.',
     });
   }
 });
@@ -965,23 +1054,27 @@ app.post('/api/control-tiempos', async (req, res) => {
   });
 
   try {
-    const [result] = await pool.query(
-      `INSERT INTO control_tiempos
-        (fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2, hora_inicio_2, hora_fin_2, horas_porcentaje, horas_por_proceso, total_horas, fecha_creacion)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        String(body.fechaTurno || '').trim(),
-        normalizarEntero(body.cantidad1, 0),
-        String(body.horaInicio1 || '').trim(),
-        String(body.horaFin1 || '').trim(),
-        normalizarEntero(body.cantidad2, 0),
-        String(body.horaInicio2 || '').trim(),
-        String(body.horaFin2 || '').trim(),
-        String(body.horasPorcentaje || '').trim(),
-        String(body.horasPorProceso || '').trim(),
-        String(body.totalHoras || '').trim(),
-        String(body.fechaCreacion || '').trim(),
-      ]
+    const [result] = await conTimeout(
+      pool.query(
+        `INSERT INTO control_tiempos
+          (fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2, hora_inicio_2, hora_fin_2, horas_porcentaje, horas_por_proceso, total_horas, fecha_creacion)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          String(body.fechaTurno || '').trim(),
+          normalizarEntero(body.cantidad1, 0),
+          String(body.horaInicio1 || '').trim(),
+          String(body.horaFin1 || '').trim(),
+          normalizarEntero(body.cantidad2, 0),
+          String(body.horaInicio2 || '').trim(),
+          String(body.horaFin2 || '').trim(),
+          String(body.horasPorcentaje || '').trim(),
+          String(body.horasPorProceso || '').trim(),
+          String(body.totalHoras || '').trim(),
+          String(body.fechaCreacion || '').trim(),
+        ]
+      ),
+      15000,
+      'Timeout al guardar control de tiempos en MySQL.'
     );
 
     console.log(`✔ [POST /api/control-tiempos] Corte "${body.fechaTurno || ''}" guardado en MySQL con ID ${result.insertId}.`);
@@ -994,7 +1087,7 @@ app.post('/api/control-tiempos', async (req, res) => {
     console.error('❌ [POST /api/control-tiempos] Error en POST /api/control-tiempos:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al guardar control de tiempos en MySQL.',
+      mensaje: err.message || 'Error o lentitud al guardar control de tiempos en MySQL.',
     });
   }
 });
@@ -1011,16 +1104,21 @@ app.post('/api/control-tiempos/ajustar-folios', async (req, res) => {
   try {
     let targetRows = [];
     if (fechaReferencia) {
-      const [rowsFecha] = await pool.query(
-        'SELECT id, cantidad_2 FROM control_tiempos WHERE fecha_turno LIKE ? ORDER BY id DESC LIMIT 1',
-        [`%${fechaReferencia}%`]
+      const [rowsFecha] = await conTimeout(
+        pool.query('SELECT id, cantidad_2 FROM control_tiempos WHERE fecha_turno LIKE ? ORDER BY id DESC LIMIT 1', [
+          `%${fechaReferencia}%`,
+        ]),
+        12000,
+        'Timeout al buscar fecha en control_tiempos.'
       );
       targetRows = rowsFecha;
     }
 
     if (!targetRows.length) {
-      const [rowsUltimo] = await pool.query(
-        'SELECT id, cantidad_2 FROM control_tiempos ORDER BY id DESC LIMIT 1'
+      const [rowsUltimo] = await conTimeout(
+        pool.query('SELECT id, cantidad_2 FROM control_tiempos ORDER BY id DESC LIMIT 1'),
+        12000,
+        'Timeout al consultar último control_tiempos.'
       );
       targetRows = rowsUltimo;
     }
@@ -1031,7 +1129,11 @@ app.post('/api/control-tiempos/ajustar-folios', async (req, res) => {
 
     const fila = targetRows[0];
     const nuevaCantidad2 = Math.max(0, normalizarEntero(fila.cantidad_2, 0) + delta);
-    await pool.query('UPDATE control_tiempos SET cantidad_2 = ? WHERE id = ?', [nuevaCantidad2, fila.id]);
+    await conTimeout(
+      pool.query('UPDATE control_tiempos SET cantidad_2 = ? WHERE id = ?', [nuevaCantidad2, fila.id]),
+      12000,
+      'Timeout al ajustar cantidad_2.'
+    );
 
     console.log(`✔ [POST /api/control-tiempos/ajustar-folios] ID ${fila.id}: cantidad_2 -> ${nuevaCantidad2} (delta ${delta})`);
     return res.status(200).json({
@@ -1044,7 +1146,7 @@ app.post('/api/control-tiempos/ajustar-folios', async (req, res) => {
     console.error('❌ [POST /api/control-tiempos/ajustar-folios] Error:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al ajustar cantidad_2 en control_tiempos.',
+      mensaje: err.message || 'Error o lentitud al ajustar cantidad_2 en control_tiempos.',
     });
   }
 });
@@ -1061,7 +1163,11 @@ app.delete('/api/control-tiempos/por-fecha', async (req, res) => {
   }
 
   try {
-    const [result] = await pool.query('DELETE FROM control_tiempos WHERE fecha_turno = ?', [fechaTurno]);
+    const [result] = await conTimeout(
+      pool.query('DELETE FROM control_tiempos WHERE fecha_turno = ?', [fechaTurno]),
+      12000,
+      'Timeout al eliminar fila por fecha.'
+    );
     if (!result || result.affectedRows === 0) {
       return res.status(404).json({
         status: 'error',
@@ -1078,7 +1184,7 @@ app.delete('/api/control-tiempos/por-fecha', async (req, res) => {
     console.error('❌ [DELETE /api/control-tiempos/por-fecha] Error:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al eliminar control de tiempos en MySQL.',
+      mensaje: err.message || 'Error o lentitud al eliminar control de tiempos en MySQL.',
     });
   }
 });
@@ -1095,7 +1201,11 @@ app.delete('/api/control-tiempos/:id', async (req, res) => {
   }
 
   try {
-    const [result] = await pool.query('DELETE FROM control_tiempos WHERE id = ?', [id]);
+    const [result] = await conTimeout(
+      pool.query('DELETE FROM control_tiempos WHERE id = ?', [id]),
+      12000,
+      'Timeout al eliminar registro de control_tiempos.'
+    );
     if (!result || result.affectedRows === 0) {
       return res.status(404).json({
         status: 'error',
@@ -1112,7 +1222,7 @@ app.delete('/api/control-tiempos/:id', async (req, res) => {
     console.error(`❌ [DELETE /api/control-tiempos/${id}] Error al eliminar de MySQL:`, err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error al eliminar control de tiempos en MySQL.',
+      mensaje: err.message || 'Error o lentitud al eliminar control de tiempos en MySQL.',
     });
   }
 });
@@ -1125,14 +1235,18 @@ app.get('/api/drive/listar', async (req, res) => {
     const drive = crearClienteDrive();
     const q = `'${folderId}' in parents and trashed = false and (mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/pdf')`;
 
-    const respuesta = await drive.files.list({
-      q,
-      fields: 'files(id, name, mimeType)',
-      orderBy: 'folder,name',
-      pageSize: 100,
-      supportsAllDrives: true,
-      includeItemsFromAllDrives: true,
-    });
+    const respuesta = await conTimeout(
+      drive.files.list({
+        q,
+        fields: 'files(id, name, mimeType)',
+        orderBy: 'folder,name',
+        pageSize: 100,
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+      }),
+      15000,
+      'Timeout al listar carpeta de Google Drive.'
+    );
 
     return res.status(200).json({
       status: 'success',
@@ -1142,7 +1256,7 @@ app.get('/api/drive/listar', async (req, res) => {
     console.error('❌ [GET /api/drive/listar] Error:', err.message);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'No se pudieron listar los elementos de Google Drive.',
+      mensaje: 'No se pudieron listar los elementos de Google Drive a tiempo.',
     });
   }
 });
@@ -1154,13 +1268,17 @@ app.get('/api/drive/pdfs', async (req, res) => {
     const drive = crearClienteDrive();
     const q = `'${folderId}' in parents and mimeType = 'application/pdf' and trashed = false`;
 
-    const respuesta = await drive.files.list({
-      q,
-      fields: 'files(id, name, mimeType)',
-      pageSize: 100,
-      supportsAllDrives: true,
-      includeItemsFromAllDrives: true,
-    });
+    const respuesta = await conTimeout(
+      drive.files.list({
+        q,
+        fields: 'files(id, name, mimeType)',
+        pageSize: 100,
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+      }),
+      15000,
+      'Timeout al obtener PDFs de Google Drive.'
+    );
 
     return res.status(200).json({
       status: 'success',
@@ -1170,7 +1288,7 @@ app.get('/api/drive/pdfs', async (req, res) => {
     console.error('❌ [GET /api/drive/pdfs] Error:', err.message);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'No se pudieron obtener los PDFs de la carpeta.',
+      mensaje: 'No se pudieron obtener los PDFs de la carpeta a tiempo.',
     });
   }
 });
@@ -1187,19 +1305,27 @@ app.get('/api/drive/archivo/:id', async (req, res) => {
 
   try {
     const drive = crearClienteDrive();
-    const meta = await drive.files.get({
-      fileId,
-      fields: 'name, mimeType',
-      supportsAllDrives: true,
-    });
-
-    const streamResp = await drive.files.get(
-      {
+    const meta = await conTimeout(
+      drive.files.get({
         fileId,
-        alt: 'media',
+        fields: 'name, mimeType',
         supportsAllDrives: true,
-      },
-      { responseType: 'stream' }
+      }),
+      12000,
+      'Timeout al leer metadatos del archivo en Drive.'
+    );
+
+    const streamResp = await conTimeout(
+      drive.files.get(
+        {
+          fileId,
+          alt: 'media',
+          supportsAllDrives: true,
+        },
+        { responseType: 'stream' }
+      ),
+      15000,
+      'Timeout al abrir stream del PDF en Drive.'
     );
 
     const nombreArchivo = (meta.data?.name || `${fileId}.pdf`).replace(/"/g, '');
@@ -1218,7 +1344,7 @@ app.get('/api/drive/archivo/:id', async (req, res) => {
     console.error('❌ [GET /api/drive/archivo] Error:', err.message);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'No se pudo descargar el archivo PDF desde Google Drive.',
+      mensaje: 'No se pudo descargar el archivo PDF desde Google Drive a tiempo.',
     });
   }
 });
@@ -1231,11 +1357,22 @@ app.get('/', (req, res) => {
   return res.status(200).json({ status: 'ok', servicio: 'GestorDocumental API' });
 });
 
+process.on('unhandledRejection', (reason) => {
+  console.error('❌ [UNHANDLED REJECTION]:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('❌ [UNCAUGHT EXCEPTION]:', err);
+});
+
 if (require.main === module) {
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`Servidor corriendo en http://localhost:${PORT}`);
     console.log(`Base configurada: ${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || 3306}/${process.env.DB_NAME || 'db_gestor_documental'} | SSL: ${usarSsl}`);
   });
+  server.requestTimeout = 90000;
+  server.headersTimeout = 95000;
+  server.keepAliveTimeout = 65000;
 }
 
 module.exports = app;
