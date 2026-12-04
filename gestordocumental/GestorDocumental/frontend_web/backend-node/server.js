@@ -12,6 +12,8 @@ const PORT = process.env.PORT || 3000;
 
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://gestor-documental-teal.vercel.app';
 const CORREO_ADMIN_DESTINO = process.env.ADMIN_EMAIL || 'ygx890@gmail.com';
+const RELAY_URL = process.env.RELAY_URL || '';
+const RELAY_TOKEN = process.env.RELAY_TOKEN || '';
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
@@ -144,48 +146,36 @@ async function verificarCorreoExistente(correo) {
 }
 
 async function enviarCorreoAdmin(para, asunto, texto) {
-  const apiKey = process.env.BREVO_API_KEY || '';
-  const remitente = process.env.BREVO_FROM_EMAIL || '';
-
-  if (!apiKey || !remitente) {
-    console.warn('⚠ [MAIL ADMIN] Falta BREVO_API_KEY o BREVO_FROM_EMAIL en Render.');
-    return { ok: false, motivo: 'Falta BREVO_API_KEY o BREVO_FROM_EMAIL en Render' };
+  if (!RELAY_URL) {
+    console.warn('⚠ [MAIL ADMIN] Falta RELAY_URL en Render.');
+    return { ok: false, motivo: 'Falta RELAY_URL en Render' };
   }
 
   try {
     const resp = await conTimeout(
-      fetch('https://api.brevo.com/v3/smtp/email', {
+      fetch(RELAY_URL, {
         method: 'POST',
         headers: {
-          'api-key': apiKey,
           'Content-Type': 'application/json',
-          Accept: 'application/json',
+          ...(RELAY_TOKEN ? { 'x-relay-token': RELAY_TOKEN } : {}),
         },
-        body: JSON.stringify({
-          sender: {
-            email: remitente,
-            name: 'Centro de Gestión Documental',
-          },
-          to: [{ email: para }],
-          subject: asunto,
-          textContent: texto,
-        }),
+        body: JSON.stringify({ para, asunto, texto }),
       }),
-      12000,
-      'Tiempo de espera agotado al enviar correo al administrador.'
+      15000,
+      'Tiempo de espera agotado al contactar el relay.'
     );
 
-    if (!resp.ok) {
-      const data = await resp.json().catch(() => ({}));
-      const detalle = data?.message || `HTTP ${resp.status}`;
-      console.error(`❌ [MAIL ADMIN] Error al enviar a ${para}:`, detalle);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      const detalle = data?.motivo || `HTTP ${resp.status}`;
+      console.error(`❌ [MAIL ADMIN] Fallo en relay hacia ${para}:`, detalle);
       return { ok: false, motivo: detalle };
     }
 
-    console.log(`✔ [MAIL ADMIN] Correo enviado a ${para} | Asunto: "${asunto}"`);
+    console.log(`✔ [MAIL ADMIN] Correo enviado vía relay a ${para} | Asunto: "${asunto}"`);
     return { ok: true };
   } catch (err) {
-    console.error(`❌ [MAIL ADMIN] Fallo de red al enviar a ${para}:`, err.message);
+    console.error(`❌ [MAIL ADMIN] Error de red con relay hacia ${para}:`, err.message);
     return { ok: false, motivo: err.message };
   }
 }
