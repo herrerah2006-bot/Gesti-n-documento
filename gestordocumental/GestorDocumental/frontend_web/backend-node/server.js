@@ -13,8 +13,21 @@ const PORT = process.env.PORT || 3000;
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://gestor-documental-teal.vercel.app';
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
+const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
 
 const SOLICITUDES_PENDIENTES = new Map();
+
+function limpiarSolicitudesVencidas() {
+  const ahora = Date.now();
+  for (const [clave, valor] of SOLICITUDES_PENDIENTES.entries()) {
+    const referencia = valor?.aprobadoEn || valor?.creadoEn || 0;
+    if (ahora - referencia > TTL_SOLICITUD_MS) {
+      SOLICITUDES_PENDIENTES.delete(clave);
+    }
+  }
+}
+
+setInterval(limpiarSolicitudesVencidas, 15 * 60 * 1000).unref();
 
 function conTimeout(promesa, ms, mensajeError = 'La operación tardó demasiado tiempo.') {
   let timer;
@@ -339,6 +352,7 @@ app.delete('/api/usuarios/:id', async (req, res) => {
 
 // 1. Registro / Solicitud de usuario (valida correo antes de registrar solicitud)
 app.post('/api/usuarios/registro', async (req, res) => {
+  limpiarSolicitudesVencidas();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
   console.log(`📩 [REGISTRO] Solicitud recibida -> correo: "${correo}", rol: "${rol}"`);
@@ -426,6 +440,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
 
 // 2. Consultar solicitud pendiente por token
 app.get('/api/usuarios/solicitud', (req, res) => {
+  limpiarSolicitudesVencidas();
   const token = String(req.query?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
   console.log(`🔍 [SOLICITUD] Consulta de token: ${token || '(vacío)'} -> ${solicitud ? 'ENCONTRADA' : 'NO ENCONTRADA'}`);
@@ -452,6 +467,7 @@ app.get('/api/usuarios/solicitud', (req, res) => {
 
 // 3. Aprobar solicitud: genera enlace de activación sin depender de correo
 app.post('/api/usuarios/aprobar', async (req, res) => {
+  limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
   const usuarioAsignado =
@@ -553,6 +569,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
 
 // 3b. Activar usuario en MySQL cuando se abre el enlace de activación
 app.post('/api/usuarios/activar', async (req, res) => {
+  limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
   console.log(`🔗 [ACTIVAR] Intento de activación con token: ${token || '(vacío)'}`);
