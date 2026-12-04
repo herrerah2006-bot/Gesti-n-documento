@@ -1,7 +1,6 @@
 const express = require('express');
 const cors = require('cors');
 const mysql = require('mysql2/promise');
-const nodemailer = require('nodemailer');
 const crypto = require('crypto');
 const dns = require('dns').promises;
 const path = require('path');
@@ -13,10 +12,8 @@ const PORT = process.env.PORT || 3000;
 
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://gestor-documental-teal.vercel.app';
 const CORREO_ADMIN_DESTINO = process.env.ADMIN_EMAIL || 'ygx890@gmail.com';
-const SMTP_HOST = process.env.SMTP_HOST || 'smtp.gmail.com';
-const SMTP_PORT = Number(process.env.SMTP_PORT || "");
-const SMTP_USER = process.env.SMTP_USER || '';
-const SMTP_PASS = process.env.SMTP_PASS || '';
+const RESEND_API_KEY = process.env.RESEND_API_KEY || '';
+const EMAIL_FROM = process.env.EMAIL_FROM || 'onboarding@resend.dev';
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 
@@ -113,48 +110,45 @@ async function verificarCorreoExistente(correo) {
 }
 
 async function enviarCorreoConResultado(para, asunto, texto) {
-  if (!SMTP_USER || !SMTP_PASS) {
-    console.log('=== [AVISO CORREO - SMTP NO CONFIGURADO] ===');
+  if (!RESEND_API_KEY) {
+    console.log('=== [AVISO CORREO - RESEND_API_KEY NO CONFIGURADA] ===');
     console.log('Para:', para);
     console.log('Asunto:', asunto);
     console.log(texto);
-    console.log('==========================================');
-    return { ok: false, motivo: 'SMTP no configurado' };
+    console.log('=======================================================');
+    return { ok: false, motivo: 'Falta RESEND_API_KEY en Render' };
   }
 
   try {
-    const esSeguro = process.env.SMTP_SECURE
-      ? process.env.SMTP_SECURE === 'true'
-      : SMTP_PORT ==="" ;
-
-    const transporter = nodemailer.createTransport({
-      host: SMTP_HOST,
-      port: SMTP_PORT,
-      secure: esSeguro,
-      auth: {
-        user: SMTP_USER,
-        pass: SMTP_PASS,
-      },
-      connectionTimeout: 15000,
-      greetingTimeout: 12000,
-      socketTimeout: 18000,
-    });
-
-    await conTimeout(
-      transporter.sendMail({
-        from: SMTP_USER,
-        to: para,
-        subject: asunto,
-        text: texto,
+    const resp = await conTimeout(
+      fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${RESEND_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: EMAIL_FROM,
+          to: [para],
+          subject: asunto,
+          text: texto,
+        }),
       }),
-      20000,
-      'Tiempo de espera agotado al enviar correo SMTP.'
+      12000,
+      'Tiempo de espera agotado al enviar correo por API HTTP.'
     );
 
-    console.log(`✔ [SMTP] Correo enviado a ${para} | Asunto: "${asunto}"`);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const detalle = data?.message || `HTTP ${resp.status}`;
+      console.error(`❌ [MAIL API] Error al enviar a ${para}:`, detalle);
+      return { ok: false, motivo: detalle };
+    }
+
+    console.log(`✔ [MAIL API] Correo enviado a ${para} | Asunto: "${asunto}"`);
     return { ok: true };
   } catch (err) {
-    console.error(`❌ [SMTP] Correo no encontrado / error al enviar a ${para}:`, err.message);
+    console.error(`❌ [MAIL API] Fallo de red al enviar a ${para}:`, err.message);
     return { ok: false, motivo: err.message };
   }
 }
