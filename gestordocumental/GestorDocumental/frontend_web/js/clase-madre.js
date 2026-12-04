@@ -1,6 +1,6 @@
 class BaseSistema {
     static URL_BACKEND_DEFECTO = "https://gesti-n-documento.onrender.com";
-    static TIEMPO_ESPERA_MS = 10000;
+    static TIEMPO_ESPERA_MS = 70000;
 
     constructor(nombreModulo = "modulo") {
         this.nombreModulo = nombreModulo;
