@@ -11,6 +11,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://gestor-documental-teal.vercel.app';
+const CORREO_ADMIN_DESTINO = process.env.ADMIN_EMAIL || 'ygx890@gmail.com';
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
@@ -140,6 +141,53 @@ async function verificarCorreoExistente(correo) {
   }
 
   return { existe: true };
+}
+
+async function enviarCorreoAdmin(para, asunto, texto) {
+  const apiKey = process.env.BREVO_API_KEY || '';
+  const remitente = process.env.BREVO_FROM_EMAIL || '';
+
+  if (!apiKey || !remitente) {
+    console.warn('⚠ [MAIL ADMIN] Falta BREVO_API_KEY o BREVO_FROM_EMAIL en Render.');
+    return { ok: false, motivo: 'Falta BREVO_API_KEY o BREVO_FROM_EMAIL en Render' };
+  }
+
+  try {
+    const resp = await conTimeout(
+      fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: {
+            email: remitente,
+            name: 'Centro de Gestión Documental',
+          },
+          to: [{ email: para }],
+          subject: asunto,
+          textContent: texto,
+        }),
+      }),
+      12000,
+      'Tiempo de espera agotado al enviar correo al administrador.'
+    );
+
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      const detalle = data?.message || `HTTP ${resp.status}`;
+      console.error(`❌ [MAIL ADMIN] Error al enviar a ${para}:`, detalle);
+      return { ok: false, motivo: detalle };
+    }
+
+    console.log(`✔ [MAIL ADMIN] Correo enviado a ${para} | Asunto: "${asunto}"`);
+    return { ok: true };
+  } catch (err) {
+    console.error(`❌ [MAIL ADMIN] Fallo de red al enviar a ${para}:`, err.message);
+    return { ok: false, motivo: err.message };
+  }
 }
 
 function normalizarEntero(valor, porDefecto = 0) {
@@ -350,7 +398,7 @@ app.delete('/api/usuarios/:id', async (req, res) => {
   }
 });
 
-// 1. Registro / Solicitud de usuario (valida correo antes de registrar solicitud)
+// 1. Registro / Solicitud de usuario (valida correo y envía enlace de aprobación al administrador)
 app.post('/api/usuarios/registro', async (req, res) => {
   limpiarSolicitudesVencidas();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
@@ -419,6 +467,24 @@ app.post('/api/usuarios/registro', async (req, res) => {
       creadoEn: Date.now(),
     });
 
+    const cuerpoAdmin =
+      `Nueva solicitud de acceso al Centro de Gestión Documental:\n\n` +
+      `Correo solicitante: ${correo}\n` +
+      `Rol solicitado: ${rol}\n` +
+      `Usuario asignado: ${usuarioGenerado}\n` +
+      `Contraseña temporal asignada: ${contrasenaTemporal}\n\n` +
+      `Aprobar solicitud aquí:\n${enlaceAprobacion}\n`;
+
+    const envioAdmin = await enviarCorreoAdmin(
+      CORREO_ADMIN_DESTINO,
+      `Nueva solicitud de acceso - ${rol}`,
+      cuerpoAdmin
+    );
+
+    if (!envioAdmin.ok) {
+      console.warn(`⚠ [REGISTRO] Correo al admin (${CORREO_ADMIN_DESTINO}) no entregado (${envioAdmin.motivo}).`);
+    }
+
     console.log(`✔ [REGISTRO] Correo válido. Solicitud pendiente creada (${correo} -> ${usuarioGenerado} / ${rol})`);
 
     return res.status(200).json({
@@ -427,6 +493,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
       usuarioAsignado: usuarioGenerado,
       contrasenaTemporal,
       enlaceAprobacion,
+      correoAdminEnviado: envioAdmin.ok,
       mensaje: 'Solicitud registrada para aprobación.',
     });
   } catch (err) {
@@ -465,7 +532,7 @@ app.get('/api/usuarios/solicitud', (req, res) => {
   });
 });
 
-// 3. Aprobar solicitud: genera enlace de activación sin depender de correo
+// 3. Aprobar solicitud: genera enlace de activación
 app.post('/api/usuarios/aprobar', async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
