@@ -89,14 +89,12 @@ function generarContrasenaSistema() {
   return 'Sys#' + crypto.randomBytes(4).toString('hex');
 }
 
-// [NUEVO] Genera usuario a partir del correo del solicitante
 function generarUsuarioDesdeCorreo(correo) {
   const parteLocal = String(correo || '').split('@')[0] || 'usuario';
   const limpio = parteLocal.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 30);
   return limpio || `user_${crypto.randomBytes(2).toString('hex')}`;
 }
 
-// [NUEVO] Asegura que el usuario generado desde el correo no exista ya en usuarios
 async function resolverUsuarioUnico(correo) {
   const base = generarUsuarioDesdeCorreo(correo);
   let candidato = base;
@@ -439,25 +437,27 @@ app.post('/api/usuarios/registro', async (req, res) => {
     }
 
     const token = crypto.randomUUID();
-    const usuarioGenerado = await resolverUsuarioUnico(correo); // [NUEVO]
+    const usuarioGenerado = await resolverUsuarioUnico(correo);
     const contrasenaTemporal = generarContrasenaSistema();
+    const enlaceAprobacion = `${FRONTEND_URL}/login.html?aprobarToken=${encodeURIComponent(token)}`;
+
     SOLICITUDES_PENDIENTES.set(token, {
       token,
       correo,
       rol,
-      usuarioAsignado: usuarioGenerado, // [NUEVO]
+      usuarioAsignado: usuarioGenerado,
       contrasenaTemporal,
+      enlaceAprobacion,
       estado: 'pendiente_aprobacion',
       creadoEn: Date.now(),
     });
 
-    const enlaceAprobacion = `${FRONTEND_URL}/login.html?aprobarToken=${encodeURIComponent(token)}`;
     const cuerpoAdmin =
       `Nueva solicitud de acceso al Centro de Gestión Documental:\n\n` +
       `Correo solicitante: ${correo}\n` +
       `Rol solicitado: ${rol}\n` +
-      `Usuario asignado: ${usuarioGenerado}\n` + // [NUEVO]
-      `Contraseña temporal asignada: ${contrasenaTemporal}\n\n` + // [NUEVO]
+      `Usuario asignado: ${usuarioGenerado}\n` +
+      `Contraseña temporal asignada: ${contrasenaTemporal}\n\n` +
       `Aprobar solicitud aquí:\n${enlaceAprobacion}\n`;
 
     const envioAdmin = await enviarCorreoConResultado(
@@ -467,19 +467,18 @@ app.post('/api/usuarios/registro', async (req, res) => {
     );
 
     if (!envioAdmin.ok) {
-      SOLICITUDES_PENDIENTES.delete(token);
-      console.error(`❌ [REGISTRO] No se pudo enviar correo al admin (${CORREO_ADMIN_DESTINO}): ${envioAdmin.motivo}`);
-      return res.status(502).json({
-        status: 'error',
-        mensaje: `No se pudo enviar el correo al administrador (${envioAdmin.motivo}).`,
-      });
+      console.warn(`⚠ [REGISTRO] Correo al admin no entregado (${envioAdmin.motivo}). Solicitud disponible en enlace/cola.`);
     }
 
-    console.log(`✔ [REGISTRO] Correo válido. Solicitud pendiente creada (${correo} -> ${usuarioGenerado} / ${rol}) y enviada a ${CORREO_ADMIN_DESTINO}`);
+    console.log(`✔ [REGISTRO] Correo válido. Solicitud pendiente creada (${correo} -> ${usuarioGenerado} / ${rol})`);
 
     return res.status(200).json({
       status: 'pending',
-      mensaje: 'Solicitud enviada al administrador para aprobación.',
+      token,
+      usuarioAsignado: usuarioGenerado,
+      contrasenaTemporal,
+      enlaceAprobacion,
+      mensaje: 'Solicitud registrada para aprobación.',
     });
   } catch (err) {
     console.error('❌ [REGISTRO] Error en /api/usuarios/registro:', err);
@@ -503,7 +502,7 @@ app.get('/api/usuarios/solicitud', (req, res) => {
     });
   }
 
-  const usuarioAsignado = solicitud.usuarioAsignado || generarUsuarioDesdeCorreo(solicitud.correo); // [NUEVO]
+  const usuarioAsignado = solicitud.usuarioAsignado || generarUsuarioDesdeCorreo(solicitud.correo);
 
   return res.status(200).json({
     status: 'success',
@@ -512,15 +511,16 @@ app.get('/api/usuarios/solicitud', (req, res) => {
     rol: solicitud.rol,
     usuarioAsignado,
     contrasenaTemporal: solicitud.contrasenaTemporal,
+    enlaceActivacion: solicitud.enlaceActivacion || '',
   });
 });
 
-// 3. Aprobar solicitud: usa el usuario y contraseña asignados; NO inserta en MySQL todavía; envía enlace de activación
+// 3. Aprobar solicitud: NO inserta en MySQL todavía; genera enlace de activación sin depender del envío de correo
 app.post('/api/usuarios/aprobar', async (req, res) => {
   const token = String(req.body?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
   const usuarioAsignado =
-    String(req.body?.usuario || solicitud?.usuarioAsignado || (solicitud ? generarUsuarioDesdeCorreo(solicitud.correo) : '')).trim(); // [NUEVO]
+    String(req.body?.usuario || solicitud?.usuarioAsignado || (solicitud ? generarUsuarioDesdeCorreo(solicitud.correo) : '')).trim();
   console.log(`✅ [APROBAR] Intento de aprobación -> usuario: "${usuarioAsignado}", token: ${token || '(vacío)'}`);
 
   if (!solicitud) {
@@ -592,7 +592,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       `Rol: ${solicitud.rol}\n\n` +
       `Para activar tu cuenta y guardar tus datos en el sistema, abre este enlace e ingresa:\n` +
       `${enlaceActivacion}\n\n` +
-      `Si no abres este enlace desde tu correo, el usuario no se registrará en MySQL.`;
+      `Si no abres este enlace, el usuario no se registrará en MySQL.`;
 
     const envio = await enviarCorreoConResultado(
       solicitud.correo,
@@ -601,11 +601,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
     );
 
     if (!envio.ok) {
-      console.log(`❌ [APROBAR] Error al enviar correo de activación a "${solicitud.correo}". No se guarda en MySQL.`);
-      return res.status(502).json({
-        status: 'error',
-        mensaje: 'No se pudo enviar el correo de activación. No se guardó el usuario en MySQL.',
-      });
+      console.warn(`⚠ [APROBAR] Correo de activación no entregado a "${solicitud.correo}" (${envio.motivo}). Se habilita enlace de activación directo.`);
     }
 
     SOLICITUDES_PENDIENTES.delete(token);
@@ -613,17 +609,23 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       ...solicitud,
       token: tokenActivacion,
       usuarioAsignado,
+      enlaceActivacion,
       estado: 'esperando_activacion',
       aprobadoEn: Date.now(),
     });
 
-    console.log(`⏳ [APROBAR] Enlace de activación enviado a "${solicitud.correo}". Aún NO insertado en MySQL hasta que abra el enlace.`);
+    console.log(`⏳ [APROBAR] Solicitud aprobada para "${solicitud.correo}" (${usuarioAsignado}). Enlace listo: ${enlaceActivacion}`);
 
     return res.status(200).json({
       status: 'success',
-      usuario: usuarioAsignado, // [NUEVO]
-      contrasenaTemporal: solicitud.contrasenaTemporal, // [NUEVO]
-      mensaje: 'Enlace de activación enviado por correo. Se guardará en MySQL cuando el usuario abra el enlace e ingrese.',
+      usuario: usuarioAsignado,
+      contrasenaTemporal: solicitud.contrasenaTemporal,
+      correo: solicitud.correo,
+      rol: solicitud.rol,
+      tokenActivacion,
+      enlaceActivacion,
+      correoEnviado: envio.ok,
+      mensaje: 'Solicitud aprobada. Se guardará en MySQL cuando se abra el enlace de activación.',
     });
   } catch (err) {
     console.error('❌ [APROBAR] Error en /api/usuarios/aprobar:', err);
@@ -634,7 +636,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
   }
 });
 
-// 3b. Activar usuario en MySQL cuando el usuario abre el enlace de su correo
+// 3b. Activar usuario en MySQL cuando se abre el enlace de activación
 app.post('/api/usuarios/activar', async (req, res) => {
   const token = String(req.body?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
