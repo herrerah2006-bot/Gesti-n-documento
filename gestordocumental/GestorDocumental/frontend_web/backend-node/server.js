@@ -89,6 +89,31 @@ function generarContrasenaSistema() {
   return 'Sys#' + crypto.randomBytes(4).toString('hex');
 }
 
+// [NUEVO] Genera usuario a partir del correo del solicitante
+function generarUsuarioDesdeCorreo(correo) {
+  const parteLocal = String(correo || '').split('@')[0] || 'usuario';
+  const limpio = parteLocal.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 30);
+  return limpio || `user_${crypto.randomBytes(2).toString('hex')}`;
+}
+
+// [NUEVO] Asegura que el usuario generado desde el correo no exista ya en usuarios
+async function resolverUsuarioUnico(correo) {
+  const base = generarUsuarioDesdeCorreo(correo);
+  let candidato = base;
+  for (let i = 0; i < 20; i++) {
+    const [rows] = await conTimeout(
+      pool.query('SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(usuario_cedula) = LOWER(?)', [candidato]),
+      10000,
+      'Timeout al verificar disponibilidad de usuario.'
+    );
+    if (Number(rows[0]?.total || 0) === 0) {
+      return candidato;
+    }
+    candidato = `${base.slice(0, 25)}${Math.floor(10 + Math.random() * 89)}`;
+  }
+  return `${base.slice(0, 22)}_${crypto.randomBytes(2).toString('hex')}`;
+}
+
 async function verificarCorreoExistente(correo) {
   const email = String(correo || '').trim().toLowerCase();
   const formatoValido = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
@@ -414,11 +439,13 @@ app.post('/api/usuarios/registro', async (req, res) => {
     }
 
     const token = crypto.randomUUID();
+    const usuarioGenerado = await resolverUsuarioUnico(correo); // [NUEVO]
     const contrasenaTemporal = generarContrasenaSistema();
     SOLICITUDES_PENDIENTES.set(token, {
       token,
       correo,
       rol,
+      usuarioAsignado: usuarioGenerado, // [NUEVO]
       contrasenaTemporal,
       estado: 'pendiente_aprobacion',
       creadoEn: Date.now(),
@@ -428,7 +455,9 @@ app.post('/api/usuarios/registro', async (req, res) => {
     const cuerpoAdmin =
       `Nueva solicitud de acceso al Centro de Gestión Documental:\n\n` +
       `Correo solicitante: ${correo}\n` +
-      `Rol solicitado: ${rol}\n\n` +
+      `Rol solicitado: ${rol}\n` +
+      `Usuario asignado: ${usuarioGenerado}\n` + // [NUEVO]
+      `Contraseña temporal asignada: ${contrasenaTemporal}\n\n` + // [NUEVO]
       `Aprobar solicitud aquí:\n${enlaceAprobacion}\n`;
 
     const envioAdmin = await enviarCorreoConResultado(
@@ -446,7 +475,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
       });
     }
 
-    console.log(`✔ [REGISTRO] Correo válido. Solicitud pendiente creada (${correo} -> ${rol}) y enviada a ${CORREO_ADMIN_DESTINO}`);
+    console.log(`✔ [REGISTRO] Correo válido. Solicitud pendiente creada (${correo} -> ${usuarioGenerado} / ${rol}) y enviada a ${CORREO_ADMIN_DESTINO}`);
 
     return res.status(200).json({
       status: 'pending',
@@ -474,21 +503,24 @@ app.get('/api/usuarios/solicitud', (req, res) => {
     });
   }
 
+  const usuarioAsignado = solicitud.usuarioAsignado || generarUsuarioDesdeCorreo(solicitud.correo); // [NUEVO]
+
   return res.status(200).json({
     status: 'success',
     estado: solicitud.estado || 'pendiente_aprobacion',
     correo: solicitud.correo,
     rol: solicitud.rol,
-    usuarioAsignado: solicitud.usuarioAsignado || '',
+    usuarioAsignado,
     contrasenaTemporal: solicitud.contrasenaTemporal,
   });
 });
 
-// 3. Aprobar solicitud: NO inserta en MySQL todavía; envía enlace de activación al correo del usuario
+// 3. Aprobar solicitud: usa el usuario y contraseña asignados; NO inserta en MySQL todavía; envía enlace de activación
 app.post('/api/usuarios/aprobar', async (req, res) => {
   const token = String(req.body?.token || '').trim();
-  const usuarioAsignado = String(req.body?.usuario || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
+  const usuarioAsignado =
+    String(req.body?.usuario || solicitud?.usuarioAsignado || (solicitud ? generarUsuarioDesdeCorreo(solicitud.correo) : '')).trim(); // [NUEVO]
   console.log(`✅ [APROBAR] Intento de aprobación -> usuario: "${usuarioAsignado}", token: ${token || '(vacío)'}`);
 
   if (!solicitud) {
@@ -589,6 +621,8 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
 
     return res.status(200).json({
       status: 'success',
+      usuario: usuarioAsignado, // [NUEVO]
+      contrasenaTemporal: solicitud.contrasenaTemporal, // [NUEVO]
       mensaje: 'Enlace de activación enviado por correo. Se guardará en MySQL cuando el usuario abra el enlace e ingrese.',
     });
   } catch (err) {
