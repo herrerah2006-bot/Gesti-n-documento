@@ -11,9 +11,6 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://gestor-documental-teal.vercel.app';
-const CORREO_ADMIN_DESTINO = process.env.ADMIN_EMAIL || 'ygx890@gmail.com';
-const RESEND_API_KEY = process.env.RESEND_API_KEY || '';
-const EMAIL_FROM = process.env.EMAIL_FROM || 'onboarding@resend.dev';
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 
@@ -130,50 +127,6 @@ async function verificarCorreoExistente(correo) {
   }
 
   return { existe: true };
-}
-
-async function enviarCorreoConResultado(para, asunto, texto) {
-  if (!RESEND_API_KEY) {
-    console.log('=== [AVISO CORREO - RESEND_API_KEY NO CONFIGURADA] ===');
-    console.log('Para:', para);
-    console.log('Asunto:', asunto);
-    console.log(texto);
-    console.log('=======================================================');
-    return { ok: false, motivo: 'Falta RESEND_API_KEY en Render' };
-  }
-
-  try {
-    const resp = await conTimeout(
-      fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${RESEND_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: EMAIL_FROM,
-          to: [para],
-          subject: asunto,
-          text: texto,
-        }),
-      }),
-      12000,
-      'Tiempo de espera agotado al enviar correo por API HTTP.'
-    );
-
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const detalle = data?.message || `HTTP ${resp.status}`;
-      console.error(`❌ [MAIL API] Error al enviar a ${para}:`, detalle);
-      return { ok: false, motivo: detalle };
-    }
-
-    console.log(`✔ [MAIL API] Correo enviado a ${para} | Asunto: "${asunto}"`);
-    return { ok: true };
-  } catch (err) {
-    console.error(`❌ [MAIL API] Fallo de red al enviar a ${para}:`, err.message);
-    return { ok: false, motivo: err.message };
-  }
 }
 
 function normalizarEntero(valor, porDefecto = 0) {
@@ -384,7 +337,7 @@ app.delete('/api/usuarios/:id', async (req, res) => {
   }
 });
 
-// 1. Registro / Solicitud de usuario (valida correo antes de enviar al administrador)
+// 1. Registro / Solicitud de usuario (valida correo antes de registrar solicitud)
 app.post('/api/usuarios/registro', async (req, res) => {
   const correo = String(req.body?.correo || '').trim().toLowerCase();
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
@@ -401,7 +354,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
   try {
     const verificacion = await verificarCorreoExistente(correo);
     if (!verificacion.existe) {
-      console.log(`❌ [REGISTRO] Correo no válido al solicitar: "${correo}" (${verificacion.motivo}). No se envía al administrador.`);
+      console.log(`❌ [REGISTRO] Correo no válido al solicitar: "${correo}" (${verificacion.motivo}).`);
       return res.status(400).json({
         status: 'error',
         mensaje: `Correo no válido (${verificacion.motivo}). Corrígelo antes de solicitar acceso.`,
@@ -452,24 +405,6 @@ app.post('/api/usuarios/registro', async (req, res) => {
       creadoEn: Date.now(),
     });
 
-    const cuerpoAdmin =
-      `Nueva solicitud de acceso al Centro de Gestión Documental:\n\n` +
-      `Correo solicitante: ${correo}\n` +
-      `Rol solicitado: ${rol}\n` +
-      `Usuario asignado: ${usuarioGenerado}\n` +
-      `Contraseña temporal asignada: ${contrasenaTemporal}\n\n` +
-      `Aprobar solicitud aquí:\n${enlaceAprobacion}\n`;
-
-    const envioAdmin = await enviarCorreoConResultado(
-      CORREO_ADMIN_DESTINO,
-      `Nueva solicitud de acceso - ${rol}`,
-      cuerpoAdmin
-    );
-
-    if (!envioAdmin.ok) {
-      console.warn(`⚠ [REGISTRO] Correo al admin no entregado (${envioAdmin.motivo}). Solicitud disponible en enlace/cola.`);
-    }
-
     console.log(`✔ [REGISTRO] Correo válido. Solicitud pendiente creada (${correo} -> ${usuarioGenerado} / ${rol})`);
 
     return res.status(200).json({
@@ -515,7 +450,7 @@ app.get('/api/usuarios/solicitud', (req, res) => {
   });
 });
 
-// 3. Aprobar solicitud: NO inserta en MySQL todavía; genera enlace de activación sin depender del envío de correo
+// 3. Aprobar solicitud: genera enlace de activación sin depender de correo
 app.post('/api/usuarios/aprobar', async (req, res) => {
   const token = String(req.body?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
@@ -585,25 +520,6 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
     const tokenActivacion = crypto.randomUUID();
     const enlaceActivacion = `${FRONTEND_URL}/login.html?activarToken=${encodeURIComponent(tokenActivacion)}`;
 
-    const cuerpoUsuario =
-      `Tu solicitud de acceso al Centro de Gestión Documental ha sido aprobada.\n\n` +
-      `Usuario: ${usuarioAsignado}\n` +
-      `Contraseña inicial: ${solicitud.contrasenaTemporal}\n` +
-      `Rol: ${solicitud.rol}\n\n` +
-      `Para activar tu cuenta y guardar tus datos en el sistema, abre este enlace e ingresa:\n` +
-      `${enlaceActivacion}\n\n` +
-      `Si no abres este enlace, el usuario no se registrará en MySQL.`;
-
-    const envio = await enviarCorreoConResultado(
-      solicitud.correo,
-      'Activa tu cuenta - Centro de Gestión Documental',
-      cuerpoUsuario
-    );
-
-    if (!envio.ok) {
-      console.warn(`⚠ [APROBAR] Correo de activación no entregado a "${solicitud.correo}" (${envio.motivo}). Se habilita enlace de activación directo.`);
-    }
-
     SOLICITUDES_PENDIENTES.delete(token);
     SOLICITUDES_PENDIENTES.set(tokenActivacion, {
       ...solicitud,
@@ -624,7 +540,6 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       rol: solicitud.rol,
       tokenActivacion,
       enlaceActivacion,
-      correoEnviado: envio.ok,
       mensaje: 'Solicitud aprobada. Se guardará en MySQL cuando se abra el enlace de activación.',
     });
   } catch (err) {
