@@ -5,9 +5,9 @@ const app = express();
 app.use(express.json());
 
 const RELAY_PORT = process.env.RELAY_PORT || 4000;
-const RELAY_TOKEN = process.env.RELAY_TOKEN || '';
-const GMAIL_USER = process.env.GMAIL_USER || '';
-const GMAIL_APP_PASSWORD = process.env.GMAIL_APP_PASSWORD || '';
+const RELAY_TOKEN = process.env.RELAY_TOKEN || '1234';
+const GMAIL_USER = process.env.GMAIL_USER || 'ygx890@gmail.com';
+const GMAIL_APP_PASSWORD = process.env.GMAIL_APP_PASSWORD || 'sqxvirbzdknmbiyy';
 
 const transporter = nodemailer.createTransport({
   host: 'smtp.gmail.com',
@@ -17,6 +17,10 @@ const transporter = nodemailer.createTransport({
     user: GMAIL_USER,
     pass: GMAIL_APP_PASSWORD,
   },
+});
+
+app.get('/health', (req, res) => {
+  res.status(200).json({ ok: true, relay: 'activo' });
 });
 
 app.post('/enviar-correo', async (req, res) => {
@@ -37,6 +41,7 @@ app.post('/enviar-correo', async (req, res) => {
       subject: asunto,
       text: texto,
     });
+    console.log(`✔ [RELAY SMTP 465] Correo enviado a ${para}`);
     return res.status(200).json({ ok: true });
   } catch (err) {
     console.error('❌ [RELAY SMTP 465] Error:', err.message);

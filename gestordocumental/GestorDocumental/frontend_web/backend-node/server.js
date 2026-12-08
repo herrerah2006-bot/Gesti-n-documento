@@ -13,7 +13,7 @@ const PORT = process.env.PORT || 3000;
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://gestor-documental-teal.vercel.app';
 const CORREO_ADMIN_DESTINO = process.env.ADMIN_EMAIL || 'ygx890@gmail.com';
 const RELAY_URL = process.env.RELAY_URL || '';
-const RELAY_TOKEN = process.env.RELAY_TOKEN || '';
+const RELAY_TOKEN = process.env.RELAY_TOKEN || '1234';
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
@@ -151,32 +151,55 @@ async function enviarCorreoAdmin(para, asunto, texto) {
     return { ok: false, motivo: 'Falta RELAY_URL en Render' };
   }
 
-  try {
-    const resp = await conTimeout(
-      fetch(RELAY_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(RELAY_TOKEN ? { 'x-relay-token': RELAY_TOKEN } : {}),
-        },
-        body: JSON.stringify({ para, asunto, texto }),
-      }),
-      15000,
-      'Tiempo de espera agotado al contactar el relay.'
-    );
+  const maxIntentos = 2;
 
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) {
-      const detalle = data?.motivo || `HTTP ${resp.status}`;
-      console.error(`❌ [MAIL ADMIN] Fallo en relay hacia ${para}:`, detalle);
+  for (let intento = 1; intento <= maxIntentos; intento++) {
+    try {
+      const resp = await conTimeout(
+        fetch(RELAY_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(RELAY_TOKEN ? { 'x-relay-token': RELAY_TOKEN } : {}),
+          },
+          body: JSON.stringify({ para, asunto, texto }),
+        }),
+        60000,
+        'Tiempo de espera agotado al contactar el relay.'
+      );
+
+      const textoRaw = await resp.text().catch(() => '');
+      let data = {};
+      try {
+        data = textoRaw ? JSON.parse(textoRaw) : {};
+      } catch {
+        data = {};
+      }
+
+      if (resp.ok && data.ok) {
+        console.log(`✔ [MAIL ADMIN] Correo enviado vía relay a ${para} | Asunto: "${asunto}"`);
+        return { ok: true };
+      }
+
+      const detalle = data?.motivo || textoRaw || `HTTP ${resp.status}`;
+      console.error(`❌ [MAIL ADMIN] Fallo en relay (intento ${intento}/${maxIntentos}) hacia ${para}:`, detalle);
+
+      if (intento < maxIntentos && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+
       return { ok: false, motivo: detalle };
-    }
+    } catch (err) {
+      console.error(`❌ [MAIL ADMIN] Error de red con relay (intento ${intento}/${maxIntentos}) hacia ${para}:`, err.message);
 
-    console.log(`✔ [MAIL ADMIN] Correo enviado vía relay a ${para} | Asunto: "${asunto}"`);
-    return { ok: true };
-  } catch (err) {
-    console.error(`❌ [MAIL ADMIN] Error de red con relay hacia ${para}:`, err.message);
-    return { ok: false, motivo: err.message };
+      if (intento < maxIntentos) {
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+
+      return { ok: false, motivo: err.message };
+    }
   }
 }
 
