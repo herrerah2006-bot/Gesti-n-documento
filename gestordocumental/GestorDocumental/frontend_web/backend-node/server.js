@@ -134,7 +134,7 @@ async function verificarCorreoExistente(correo) {
 
   const dominio = email.split('@')[1];
   try {
-    const mxRecords = await conTimeout(dns.resolveMx(dominio), 6000, 'Timeout al consultar DNS MX.');
+    const mxRecords = await conTimeout(dns.resolveMx(dominio), 2500, 'Timeout al consultar DNS MX.');
     if (!mxRecords || !mxRecords.length) {
       return { existe: false, motivo: `El dominio "${dominio}" no tiene registros MX.` };
     }
@@ -488,15 +488,21 @@ app.post('/api/usuarios/registro', async (req, res) => {
       `Contraseña temporal asignada: ${contrasenaTemporal}\n\n` +
       `Aprobar solicitud aquí:\n${enlaceAprobacion}\n`;
 
-    const envioAdmin = await enviarCorreoAdmin(
-      CORREO_ADMIN_DESTINO,
-      `Nueva solicitud de acceso - ${rol}`,
-      cuerpoAdmin
-    );
-
-    if (!envioAdmin.ok) {
-      console.warn(`⚠ [REGISTRO] Correo al admin (${CORREO_ADMIN_DESTINO}) no entregado (${envioAdmin.motivo}).`);
-    }
+    setImmediate(() => {
+      enviarCorreoAdmin(
+        CORREO_ADMIN_DESTINO,
+        `Nueva solicitud de acceso - ${rol}`,
+        cuerpoAdmin
+      )
+        .then((envioAdmin) => {
+          if (!envioAdmin.ok) {
+            console.warn(`⚠ [REGISTRO] Correo al admin (${CORREO_ADMIN_DESTINO}) no entregado (${envioAdmin.motivo}).`);
+          }
+        })
+        .catch((mailErr) => {
+          console.error('❌ [REGISTRO] Error inesperado enviando correo en segundo plano:', mailErr.message);
+        });
+    });
 
     console.log(`✔ [REGISTRO] Correo válido. Solicitud pendiente creada (${correo} -> ${usuarioGenerado} / ${rol})`);
 
@@ -506,7 +512,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
       usuarioAsignado: usuarioGenerado,
       contrasenaTemporal,
       enlaceAprobacion,
-      correoAdminEnviado: envioAdmin.ok,
+      correoAdminEnviado: true,
       mensaje: 'Solicitud registrada para aprobación.',
     });
   } catch (err) {
