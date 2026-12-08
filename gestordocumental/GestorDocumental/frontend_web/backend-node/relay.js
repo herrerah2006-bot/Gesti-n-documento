@@ -9,15 +9,46 @@ const RELAY_TOKEN = process.env.RELAY_TOKEN || '1234';
 const GMAIL_USER = process.env.GMAIL_USER || 'ygx890@gmail.com';
 const GMAIL_APP_PASSWORD = process.env.GMAIL_APP_PASSWORD || 'sqxvirbzdknmbiyy';
 
-const transporter = nodemailer.createTransport({
-  host: 'smtp.gmail.com',
-  port: 465,
-  secure: true,
-  auth: {
-    user: GMAIL_USER,
-    pass: GMAIL_APP_PASSWORD,
-  },
-});
+function crearTransporter(puerto) {
+  const esSeguro = puerto === 465;
+  return nodemailer.createTransport({
+    host: 'smtp.gmail.com',
+    port: puerto,
+    secure: esSeguro,
+    requireTLS: !esSeguro,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+    auth: {
+      user: GMAIL_USER,
+      pass: GMAIL_APP_PASSWORD,
+    },
+  });
+}
+
+async function enviarPorGmail(para, asunto, texto) {
+  const puertos = [587, 465];
+  let ultimoError = null;
+
+  for (const puerto of puertos) {
+    try {
+      const transporter = crearTransporter(puerto);
+      await transporter.sendMail({
+        from: `"Centro de Gestión Documental" <${GMAIL_USER}>`,
+        to: para,
+        subject: asunto,
+        text: texto,
+      });
+      console.log(`✔ [RELAY SMTP ${puerto}] Correo enviado a ${para}`);
+      return { ok: true, puerto };
+    } catch (err) {
+      ultimoError = err;
+      console.error(`❌ [RELAY SMTP ${puerto}] Error:`, err.message);
+    }
+  }
+
+  throw ultimoError || new Error('No se pudo conectar a Gmail SMTP por los puertos 587 ni 465.');
+}
 
 app.get('/health', (req, res) => {
   res.status(200).json({ ok: true, relay: 'activo' });
@@ -35,20 +66,14 @@ app.post('/enviar-correo', async (req, res) => {
   }
 
   try {
-    await transporter.sendMail({
-      from: `"Centro de Gestión Documental" <${GMAIL_USER}>`,
-      to: para,
-      subject: asunto,
-      text: texto,
-    });
-    console.log(`✔ [RELAY SMTP 465] Correo enviado a ${para}`);
-    return res.status(200).json({ ok: true });
+    const resultado = await enviarPorGmail(para, asunto, texto);
+    return res.status(200).json({ ok: true, puerto: resultado.puerto });
   } catch (err) {
-    console.error('❌ [RELAY SMTP 465] Error:', err.message);
+    console.error('❌ [RELAY SMTP] Fallo definitivo:', err.message);
     return res.status(500).json({ ok: false, motivo: err.message });
   }
 });
 
 app.listen(RELAY_PORT, () => {
-  console.log(`Relay SMTP 465 escuchando en puerto ${RELAY_PORT}`);
+  console.log(`Relay SMTP escuchando en puerto ${RELAY_PORT}`);
 });
