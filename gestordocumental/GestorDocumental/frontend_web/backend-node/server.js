@@ -12,8 +12,10 @@ const PORT = process.env.PORT || 3000;
 
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://gestor-documental-teal.vercel.app';
 const CORREO_ADMIN_DESTINO = process.env.ADMIN_EMAIL || 'ygx890@gmail.com';
-const RELAY_URL = process.env.RELAY_URL || '';
-const RELAY_TOKEN = process.env.RELAY_TOKEN || '1234';
+const MAILJET_API_KEY = process.env.MAILJET_API_KEY || '';
+const MAILJET_SECRET_KEY = process.env.MAILJET_SECRET_KEY || '';
+const MAILJET_FROM_EMAIL = process.env.MAILJET_FROM_EMAIL || CORREO_ADMIN_DESTINO;
+const MAILJET_FROM_NAME = process.env.MAILJET_FROM_NAME || 'Centro de Gestión Documental';
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
@@ -145,61 +147,61 @@ async function verificarCorreoExistente(correo) {
   return { existe: true };
 }
 
-async function enviarCorreoAdmin(para, asunto, texto) {
-  if (!RELAY_URL) {
-    console.warn('⚠ [MAIL ADMIN] Falta RELAY_URL en Render.');
-    return { ok: false, motivo: 'Falta RELAY_URL en Render' };
+async function enviarCorreo(para, asunto, texto) {
+  if (!MAILJET_API_KEY || !MAILJET_SECRET_KEY) {
+    console.warn('⚠ [MAILJET] Faltan MAILJET_API_KEY o MAILJET_SECRET_KEY en Render.');
+    return { ok: false, motivo: 'Faltan credenciales de Mailjet' };
   }
 
-  const maxIntentos = 2;
+  const authHeader = 'Basic ' + Buffer.from(`${MAILJET_API_KEY}:${MAILJET_SECRET_KEY}`).toString('base64');
 
-  for (let intento = 1; intento <= maxIntentos; intento++) {
-    try {
-      const resp = await conTimeout(
-        fetch(RELAY_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(RELAY_TOKEN ? { 'x-relay-token': RELAY_TOKEN } : {}),
-          },
-          body: JSON.stringify({ para, asunto, texto }),
+  try {
+    const resp = await conTimeout(
+      fetch('https://api.mailjet.com/v3.1/send', {
+        method: 'POST',
+        headers: {
+          Authorization: authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          Messages: [
+            {
+              From: {
+                Email: MAILJET_FROM_EMAIL,
+                Name: MAILJET_FROM_NAME,
+              },
+              To: [
+                {
+                  Email: para,
+                },
+              ],
+              Subject: asunto,
+              TextPart: texto,
+            },
+          ],
         }),
-        60000,
-        'Tiempo de espera agotado al contactar el relay.'
-      );
+      }),
+      20000,
+      'Tiempo de espera agotado al contactar Mailjet.'
+    );
 
-      const textoRaw = await resp.text().catch(() => '');
-      let data = {};
-      try {
-        data = textoRaw ? JSON.parse(textoRaw) : {};
-      } catch {
-        data = {};
-      }
+    const data = await resp.json().catch(() => ({}));
+    const mensajeEstado = data?.Messages?.[0]?.Status;
 
-      if (resp.ok && data.ok) {
-        console.log(`✔ [MAIL ADMIN] Correo enviado vía relay a ${para} | Asunto: "${asunto}"`);
-        return { ok: true };
-      }
-
-      const detalle = data?.motivo || textoRaw || `HTTP ${resp.status}`;
-      console.error(`❌ [MAIL ADMIN] Fallo en relay (intento ${intento}/${maxIntentos}) hacia ${para}:`, detalle);
-
-      if (intento < maxIntentos && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
-        await new Promise((r) => setTimeout(r, 3000));
-        continue;
-      }
-
-      return { ok: false, motivo: detalle };
-    } catch (err) {
-      console.error(`❌ [MAIL ADMIN] Error de red con relay (intento ${intento}/${maxIntentos}) hacia ${para}:`, err.message);
-
-      if (intento < maxIntentos) {
-        await new Promise((r) => setTimeout(r, 3000));
-        continue;
-      }
-
-      return { ok: false, motivo: err.message };
+    if (resp.ok && mensajeEstado === 'success') {
+      console.log(`✔ [MAILJET] Correo enviado a ${para} | Asunto: "${asunto}"`);
+      return { ok: true };
     }
+
+    const motivo =
+      data?.Messages?.[0]?.Errors?.[0]?.ErrorMessage ||
+      data?.ErrorMessage ||
+      `HTTP ${resp.status}`;
+    console.error(`❌ [MAILJET] Error enviando a ${para}:`, motivo);
+    return { ok: false, motivo };
+  } catch (err) {
+    console.error(`❌ [MAILJET] Error de red enviando a ${para}:`, err.message);
+    return { ok: false, motivo: err.message };
   }
 }
 
@@ -484,24 +486,18 @@ app.post('/api/usuarios/registro', async (req, res) => {
       `Nueva solicitud de acceso al Centro de Gestión Documental:\n\n` +
       `Correo solicitante: ${correo}\n` +
       `Rol solicitado: ${rol}\n` +
-      `Usuario asignado: ${usuarioGenerado}\n` +
+      `Usuario sugerido: ${usuarioGenerado}\n` +
       `Contraseña temporal asignada: ${contrasenaTemporal}\n\n` +
       `Aprobar solicitud aquí:\n${enlaceAprobacion}\n`;
 
     setImmediate(() => {
-      enviarCorreoAdmin(
+      enviarCorreo(
         CORREO_ADMIN_DESTINO,
         `Nueva solicitud de acceso - ${rol}`,
         cuerpoAdmin
-      )
-        .then((envioAdmin) => {
-          if (!envioAdmin.ok) {
-            console.warn(`⚠ [REGISTRO] Correo al admin (${CORREO_ADMIN_DESTINO}) no entregado (${envioAdmin.motivo}).`);
-          }
-        })
-        .catch((mailErr) => {
-          console.error('❌ [REGISTRO] Error inesperado enviando correo en segundo plano:', mailErr.message);
-        });
+      ).catch((err) => {
+        console.error('❌ [REGISTRO] Error enviando correo al admin:', err.message);
+      });
     });
 
     console.log(`✔ [REGISTRO] Correo válido. Solicitud pendiente creada (${correo} -> ${usuarioGenerado} / ${rol})`);
@@ -551,7 +547,7 @@ app.get('/api/usuarios/solicitud', (req, res) => {
   });
 });
 
-// 3. Aprobar solicitud: genera enlace de activación
+// 3. Aprobar solicitud: genera enlace de activación y envía credenciales al correo del solicitante
 app.post('/api/usuarios/aprobar', async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
@@ -630,6 +626,23 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       enlaceActivacion,
       estado: 'esperando_activacion',
       aprobadoEn: Date.now(),
+    });
+
+    const cuerpoUsuario =
+      `Tu solicitud de acceso al Centro de Gestión Documental ha sido aprobada.\n\n` +
+      `Usuario: ${usuarioAsignado}\n` +
+      `Contraseña temporal: ${solicitud.contrasenaTemporal}\n` +
+      `Rol asignado: ${solicitud.rol}\n\n` +
+      `Activa tu cuenta e ingresa desde este enlace:\n${enlaceActivacion}\n`;
+
+    setImmediate(() => {
+      enviarCorreo(
+        solicitud.correo,
+        'Acceso aprobado - Centro de Gestión Documental',
+        cuerpoUsuario
+      ).catch((err) => {
+        console.error('❌ [APROBAR] Error enviando correo al usuario:', err.message);
+      });
     });
 
     console.log(`⏳ [APROBAR] Solicitud aprobada para "${solicitud.correo}" (${usuarioAsignado}). Enlace listo: ${enlaceActivacion}`);
