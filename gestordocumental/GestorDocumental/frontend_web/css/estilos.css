@@ -1,10 +1,16 @@
-
-
+/* Tipografía base y estado de foco para campos */
 body {
     font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--gd-bg-suave, #f3f5f8);
+    color: var(--gd-texto-oscuro, #1e293b);
+    margin: 0;
+    -webkit-font-smoothing: antialiased;
 }
 
-input:focus, select:focus {
+input:focus,
+select:focus,
+textarea:focus {
     outline: none;
-    border-color: #2563eb;
+    border-color: var(--gd-azul, #2563eb);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }

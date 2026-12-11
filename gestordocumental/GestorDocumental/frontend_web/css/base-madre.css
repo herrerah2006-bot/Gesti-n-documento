@@ -1,0 +1,674 @@
+/* css/base-madre.css */
+:root {
+    --gd-bg-claro: #ffffff;
+    --gd-bg-suave: #f3f5f8;
+    --gd-bg-cabecera-tabla: #f8fafc;
+    --gd-bg-oscuro: #1e293b;
+    --gd-bg-oscuro-2: #334155;
+    --gd-borde-claro: #dbe1e8;
+    --gd-borde-suave: #e6eaf0;
+    --gd-borde-oscuro: #cbd5e1;
+    --gd-texto-oscuro: #1e293b;
+    --gd-texto-muted: #64748b;
+    --gd-texto-claro: #ffffff;
+    --gd-azul: #2563eb;
+    --gd-azul-oscuro: #1d4ed8;
+    --gd-azul-suave: #eff6ff;
+    --gd-verde: #16a34a;
+    --gd-rojo: #dc2626;
+    --gd-gris: #475569;
+    --gd-radio-sm: 6px;
+    --gd-radio-md: 8px;
+    --gd-radio-lg: 10px;
+    --gd-sombra-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.gd-flex-col-centro {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.gd-vista-main {
+    flex: 1 1 0%;
+    background-color: var(--gd-bg-suave);
+    display: flex;
+    flex-direction: column;
+    padding: 1.25rem 1.5rem;
+    overflow: auto;
+}
+
+.gd-vista-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-bottom: 0.875rem;
+    border-bottom: 1px solid var(--gd-borde-suave);
+    margin-bottom: 1rem;
+}
+
+.gd-tabla-wrap {
+    border: 1px solid var(--gd-borde-claro);
+    border-radius: var(--gd-radio-md);
+    overflow-x: auto;
+    flex: 1 1 0%;
+    background-color: var(--gd-bg-claro);
+    box-shadow: var(--gd-sombra-card);
+}
+
+.gd-tabla {
+    width: 100%;
+    text-align: left;
+    border-collapse: collapse;
+    font-size: 11.5px;
+}
+
+.gd-tabla thead tr {
+    background-color: var(--gd-bg-cabecera-tabla);
+    border-bottom: 1px solid var(--gd-borde-claro);
+    color: var(--gd-texto-muted);
+    text-align: center;
+    font-weight: 600;
+}
+
+.gd-tabla th {
+    padding: 0.55rem 0.625rem;
+    border-right: 1px solid var(--gd-borde-suave);
+}
+
+.gd-tabla th:last-child {
+    border-right: 0;
+}
+
+.gd-btn {
+    border: 1px solid transparent;
+    border-radius: var(--gd-radio-sm);
+    color: var(--gd-texto-claro);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.gd-btn--azul {
+    background-color: var(--gd-azul);
+}
+.gd-btn--azul:hover {
+    background-color: var(--gd-azul-oscuro);
+}
+
+.gd-btn--verde {
+    background-color: var(--gd-verde);
+}
+.gd-btn--verde:hover {
+    background-color: #15803d;
+}
+
+.gd-btn--rojo {
+    background-color: var(--gd-rojo);
+}
+.gd-btn--rojo:hover {
+    background-color: #b91c1c;
+}
+
+.gd-btn--gris {
+    background-color: var(--gd-bg-claro);
+    color: var(--gd-texto-oscuro);
+    border-color: var(--gd-borde-claro);
+}
+.gd-btn--gris:hover {
+    background-color: var(--gd-bg-cabecera-tabla);
+}
+
+.gd-scroll-suave::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+.gd-scroll-suave::-webkit-scrollbar-thumb {
+    background-color: #cbd5e1;
+    border-radius: 9999px;
+}
+
+.gd-scroll-suave::-webkit-scrollbar-track {
+    background-color: transparent;
+}
+
+/* Layout de 4 columnas para vista de indexación */
+.gd-layout-indexar {
+    display: grid;
+    grid-template-columns: 18% 20% 40% 22%;
+    height: 100%;
+    min-height: 0;
+    width: 100%;
+    background-color: var(--gd-bg-suave);
+    color: var(--gd-texto-oscuro);
+}
+
+/* Columna 1: Menú lateral estilo corporativo limpio */
+.gd-col-menu {
+    background-color: var(--gd-bg-claro);
+    border-right: 1px solid var(--gd-borde-suave);
+    padding: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 0.625rem;
+    overflow-y: auto;
+}
+
+/* Columna 2: Cola de documentos con tarjetas claras */
+.gd-col-cola {
+    background-color: var(--gd-bg-suave);
+    border-right: 1px solid var(--gd-borde-suave);
+    padding: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    max-height: 100%;
+    overflow-y: auto;
+}
+
+/* Columna 3: Visor central sobre lienzo suave */
+.gd-col-visor {
+    background-color: var(--gd-bg-suave);
+    padding: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    max-height: 100%;
+    overflow-y: auto;
+}
+
+/* Columna 4: Panel de metadata limpio */
+.gd-col-metadata {
+    background-color: var(--gd-bg-claro);
+    border-left: 1px solid var(--gd-borde-suave);
+    padding: 0.875rem;
+    max-height: 100%;
+    overflow-y: auto;
+}
+
+.gd-campo-input {
+    height: 34px;
+    padding: 0.35rem 0.6rem;
+    font-size: 12px;
+    color: var(--gd-texto-oscuro);
+    background-color: var(--gd-bg-claro);
+    border: 1px solid var(--gd-borde-claro);
+    border-radius: var(--gd-radio-sm);
+    width: 100%;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.gd-campo-input::placeholder {
+    color: #94a3b8;
+}
+
+.gd-campo-input:focus {
+    outline: none;
+    border-color: var(--gd-azul);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+@media (max-width: 1100px) {
+    .gd-layout-indexar {
+        grid-template-columns: 200px 240px minmax(300px, 1fr) 280px;
+        overflow-x: auto;
+    }
+}
+
+/* Reubicación compacta del bloque/botón de Administración debajo del menú lateral */
+.gd-col-menu .gd-admin-footer,
+.gd-col-menu #panelContadoresUsuariosAdmin {
+    margin-top: 0.5rem;
+    padding-top: 0.625rem;
+    border-top: 1px solid var(--gd-borde-suave);
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.gd-col-menu #panelContadoresUsuariosAdmin button,
+.gd-col-menu .gd-admin-footer button,
+.gd-col-menu .gd-admin-footer a {
+    width: 100%;
+    padding: 6px 8px;
+    font-size: 11px;
+    line-height: 1.25;
+    white-space: normal;
+    text-align: left;
+    border-radius: var(--gd-radio-sm);
+    background-color: var(--gd-azul-suave);
+    color: var(--gd-azul-oscuro);
+    border: 1px solid #bfdbfe;
+    font-weight: 600;
+}
+
+.gd-col-menu #panelContadoresUsuariosAdmin button:hover,
+.gd-col-menu .gd-admin-footer button:hover,
+.gd-col-menu .gd-admin-footer a:hover {
+    background-color: #dbeafe;
+}
+
+/* Tema juvenil en azul y celeste con contraste garantizado */
+:root {
+    --app-bg-app: #f1f5f9;
+    --app-bg-panel: #ffffff;
+    --app-bg-suave: #f8fafc;
+    --app-bg-header: #e0f2fe;
+    --app-borde: #cbd5e1;
+    --app-borde-suave: #e2e8f0;
+    --app-texto: #0f172a;
+    --app-texto-suave: #475569;
+    --app-azul: #2563eb;
+    --app-azul-oscuro: #1d4ed8;
+    --app-azul-claro: #eff6ff;
+    --app-gris-btn: #e2e8f0;
+    --app-gris-btn-hover: #cbd5e1;
+}
+
+body,
+.gd-vista-main,
+.gd-layout-indexar,
+.gd-col-cola,
+.gd-col-visor {
+    background-color: var(--app-bg-app) !important;
+    color: var(--app-texto) !important;
+}
+
+.gd-col-menu,
+.gd-col-metadata,
+.busqueda-filtros,
+.gd-tabla-wrap {
+    background-color: var(--app-bg-panel) !important;
+    border-color: var(--app-borde-suave) !important;
+}
+
+/* Cabeceras juveniles suaves en azul/celeste */
+header.bg-slate-800,
+.gd-col-cola > .bg-slate-900,
+.gd-col-visor > div:first-child.bg-slate-900,
+.metadata-header.bg-slate-900 {
+    background: linear-gradient(135deg, #2563eb 0%, #0284c7 100%) !important;
+    color: #ffffff !important;
+    border: 1px solid #38bdf8 !important;
+}
+
+.gd-col-cola > .bg-slate-900 p,
+.gd-col-cola > .bg-slate-900 span,
+.gd-col-visor > div:first-child.bg-slate-900 > div:first-child span,
+.metadata-header.bg-slate-900 span {
+    color: #ffffff !important;
+}
+
+/* Mantener botones, controles y badges visibles con buen contraste */
+header.bg-slate-800 button,
+header.bg-slate-800 span#headerRolBadge,
+.gd-col-visor .bg-slate-800,
+.gd-col-visor span[id*="btn"],
+.gd-col-visor span#indicadorPagina {
+    background-color: rgba(15, 23, 42, 0.34) !important;
+    color: #ffffff !important;
+    border: 1px solid rgba(255, 255, 255, 0.38) !important;
+}
+
+header.bg-slate-800 button:hover,
+.gd-col-visor .bg-slate-800:hover,
+.gd-col-visor span[id*="btn"]:hover {
+    background-color: rgba(15, 23, 42, 0.52) !important;
+    color: #ffffff !important;
+}
+
+/* Evitar que elementos internos pequeños se pierdan en el visor */
+.gd-col-visor button,
+.gd-col-visor [role="button"] {
+    color: #ffffff !important;
+}
+
+/* Eliminar colores llamativos (rojo, verde, ámbar, esmeralda) y dejar solo azul y gris */
+.gd-btn--rojo,
+.gd-btn--verde,
+.admin-btn-delete,
+#btnAdminHistorialIndex,
+[class*="bg-red-"],
+[class*="bg-rose-"],
+[class*="bg-green-"],
+[class*="bg-emerald-"],
+[class*="bg-amber-"] {
+    background-color: var(--app-gris-btn) !important;
+    border-color: var(--app-borde) !important;
+    color: var(--app-texto) !important;
+}
+
+.gd-btn--rojo:hover,
+.gd-btn--verde:hover,
+.admin-btn-delete:hover,
+#btnAdminHistorialIndex:hover,
+[class*="hover:bg-red-"]:hover,
+[class*="hover:bg-rose-"]:hover,
+[class*="hover:bg-green-"]:hover,
+[class*="hover:bg-emerald-"]:hover,
+[class*="hover:bg-amber-"]:hover {
+    background-color: var(--app-gris-btn-hover) !important;
+    color: var(--app-texto) !important;
+}
+
+.gd-btn--azul,
+.boton-guardar,
+.admin-btn-primary,
+.admin-btn-create,
+.admin-btn-save,
+#barraCargaVisor,
+[class*="bg-indigo-600"],
+[class*="bg-blue-600"] {
+    background-color: var(--app-azul) !important;
+    border-color: var(--app-azul) !important;
+    color: #ffffff !important;
+}
+
+.gd-btn--azul:hover,
+.boton-guardar:hover,
+.admin-btn-primary:hover,
+.admin-btn-create:hover,
+.admin-btn-save:hover,
+[class*="hover:bg-indigo-500"]:hover,
+[class*="hover:bg-blue-500"]:hover {
+    background-color: var(--app-azul-oscuro) !important;
+    border-color: var(--app-azul-oscuro) !important;
+    color: #ffffff !important;
+}
+
+.boton-estandar,
+.boton-superior,
+.gd-btn--gris {
+    background-color: var(--app-gris-btn) !important;
+    border: 1px solid var(--app-borde) !important;
+    color: var(--app-texto) !important;
+}
+
+.boton-estandar:hover,
+.boton-superior:hover,
+.gd-btn--gris:hover {
+    background-color: var(--app-gris-btn-hover) !important;
+}
+
+/* Documentos más grandes y legibles en la cola */
+.gd-col-cola {
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    gap: 10px !important;
+}
+
+#listaDocumentos {
+    font-size: 12px !important;
+    line-height: 1.4 !important;
+    color: #1e293b !important;
+    max-height: calc(100vh - 190px);
+    overflow-y: auto;
+}
+
+#listaDocumentos > div,
+#listaDocumentos > li,
+#listaDocumentos .doc-item,
+#listaDocumentos [class*="item"] {
+    padding: 8px 10px !important;
+    margin-bottom: 6px !important;
+    font-size: 12px !important;
+    line-height: 1.35 !important;
+    border-radius: 6px !important;
+    background-color: #ffffff !important;
+    border: 1px solid #cbd5e1 !important;
+    color: #0f172a !important;
+    word-break: break-word;
+}
+
+#listaDocumentos > div:hover,
+#listaDocumentos > li:hover {
+    background-color: var(--app-azul) !important;
+    border-color: #93c5fd !important;
+    color: #ffffff !important;
+}
+
+/* Contador bajado al fondo de su columna */
+.panel-contador {
+    margin-top: auto !important;
+    background-color: var(--app-bg-panel) !important;
+    border: 1px solid var(--app-borde) !important;
+    color: var(--app-texto) !important;
+    padding: 8px 10px !important;
+    border-radius: 6px !important;
+    font-size: 11.5px !important;
+    font-weight: 600 !important;
+}
+
+/* Mejora tipográfica de "Contratos" y barra "Indexar" con más presencia */
+header .font-bold {
+    font-size: 13px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.03em !important;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* Barra secundaria de "Indexar" con mejor jerarquía y separación */
+body > div.bg-white.border-b {
+    background: linear-gradient(to right, #ffffff, #f8fafc) !important;
+    border-bottom: 1px solid #cbd5e1 !important;
+    padding-top: 7px !important;
+    padding-bottom: 7px !important;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+body > div.bg-white.border-b .font-bold.text-slate-800 {
+    font-size: 12.5px !important;
+    font-weight: 700 !important;
+    color: #0f172a !important;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding-right: 10px;
+    border-right: 1px solid #e2e8f0;
+}
+
+body > div.bg-white.border-b .font-bold.text-slate-800::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background-color: #2563eb;
+    display: inline-block;
+}
+
+/* Centrar el círculo y la imagen dentro del avatar */
+#headerInicialAvatar {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    text-align: center !important;
+    line-height: 1 !important;
+    padding: 0 !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+    overflow: hidden !important;
+}
+
+#headerInicialAvatar img,
+#headerInicialAvatar svg {
+    width: 70% !important;
+    height: 70% !important;
+    max-width: 18px !important;
+    max-height: 18px !important;
+    object-fit: contain !important;
+    display: block !important;
+    margin: auto !important;
+    border-radius: 9999px;
+}
+
+/* Perfil de usuario en el menú lateral con mayor espacio y tonos azul/celeste */
+.menu-user-card,
+.menu-user-card * {
+  box-sizing: border-box;
+}
+
+.menu-user-card {
+  position: relative;
+  width: calc(100% - 12px);
+  min-width: 0;
+  margin: 8px 6px 12px;
+  padding: 8px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #eff6ff 0%, #e0f2fe 100%);
+  border: 1px solid #7dd3fc;
+  box-shadow: 0 4px 12px rgba(2, 132, 199, 0.12);
+  color: #0f172a;
+  cursor: pointer;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  user-select: none;
+}
+
+.menu-user-card:hover {
+  transform: translateY(-1px);
+  border-color: #2563eb;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.18);
+}
+
+.menu-user-main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.menu-user-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.menu-user-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #2563eb, #06b6d4);
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 0.2s ease;
+}
+
+.menu-user-card:hover .menu-user-avatar {
+  transform: scale(1.06);
+}
+
+.menu-user-info {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+}
+
+.menu-user-name {
+  display: block;
+  width: 100%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.menu-user-role-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.menu-user-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: #0284c7;
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.2);
+  flex-shrink: 0;
+}
+
+.menu-user-role {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: capitalize;
+  color: #0369a1;
+  background: #e0f2fe;
+  border: 1px solid #7dd3fc;
+  padding: 1px 6px;
+  border-radius: 999px;
+  width: fit-content;
+}
+
+.menu-user-chevron {
+  font-size: 10px;
+  color: #0284c7;
+  flex-shrink: 0;
+  transition: transform 0.2s ease, color 0.2s ease;
+}
+
+.menu-user-card.is-open .menu-user-chevron {
+  transform: rotate(180deg);
+  color: #2563eb;
+}
+
+.menu-user-dropdown {
+  display: none;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid #bae6fd;
+  animation: menuFadeIn 0.18s ease;
+}
+
+.menu-user-card.is-open .menu-user-dropdown {
+  display: block;
+}
+
+.menu-user-meta {
+  font-size: 10px;
+  color: #334155;
+  margin-bottom: 6px;
+  word-break: break-word;
+}
+
+.menu-user-btn {
+  width: 100%;
+  padding: 5px 6px;
+  border-radius: 7px;
+  border: 1px solid #38bdf8;
+  background: linear-gradient(135deg, #2563eb, #0284c7);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.menu-user-btn:hover {
+  opacity: 0.92;
+}
+
+@keyframes menuFadeIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+

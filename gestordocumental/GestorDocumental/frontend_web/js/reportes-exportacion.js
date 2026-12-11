@@ -9,11 +9,20 @@ window.ReportesExportacion = (() => {
         return new Date(anio, mes, dia);
     }
 
+    function obtenerFechaCarpetaCompleta(fechaIsoStr) {
+        const fechaObj = parsearFechaIsoLocal(fechaIsoStr) || new Date();
+        const yyyy = fechaObj.getFullYear();
+        const mm = String(fechaObj.getMonth() + 1).padStart(2, "0");
+        const dd = String(fechaObj.getDate()).padStart(2, "0");
+        return `${yyyy}-${mm}-${dd}`;
+    }
+
     function obtenerConfiguracionDia(fechaIsoStr) {
         const fechaObj = parsearFechaIsoLocal(fechaIsoStr) || new Date();
         const diaSemana = fechaObj.getDay();
         const diaMes = fechaObj.getDate();
         const diaCarpeta = String(diaMes).padStart(2, "0");
+        const fechaCompletaCarpeta = obtenerFechaCarpetaCompleta(fechaIsoStr);
         const esPeriodoDia20AFinMes = diaMes >= 20;
 
         const esTresCortes = (diaSemana === 2 || diaSemana === 4);
@@ -26,6 +35,7 @@ window.ReportesExportacion = (() => {
             nombreDia,
             diaMes,
             diaCarpeta,
+            fechaCompletaCarpeta,
             cantidadCortes,
             esPeriodoDia20AFinMes
         };
@@ -93,12 +103,30 @@ window.ReportesExportacion = (() => {
         const cliente = String(r.nombreCliente || "").trim();
         const arch = String(r.archivo || "").trim();
 
-        const matchLote = loteLocal.find(item =>
+        const matchLote = (Array.isArray(loteLocal) ? loteLocal : []).find((item) =>
             (arch && item.nombreArchivo === arch) ||
             (folio && cliente && item.nombreArchivo === `${folio}_${cliente}.pdf`)
         );
 
         return String(r.horaRegistro || r.hora_registro || matchLote?.horaRegistro || "").trim();
+    }
+
+    function obtenerNombrePdfLimpio(reg) {
+        const folio = String(reg?.nroContrato || "").trim();
+        const cliente = String(reg?.nombreCliente || "").trim();
+        const basePdf = reg?.archivo
+            ? String(reg.archivo).trim()
+            : ((folio && cliente) ? `${folio}_${cliente}.pdf` : "");
+        if (!basePdf) return "";
+        return basePdf.toLowerCase().endsWith(".pdf") ? basePdf : `${basePdf}.pdf`;
+    }
+
+    function obtenerClaveUnicaPdfEnCorte(reg, nombreFinalPdf) {
+        const idUnico = String(
+            reg?.idUnicoFila ?? reg?.id_unico_fila ?? reg?.id ?? ""
+        ).trim().toLowerCase();
+        const nombreNorm = String(nombreFinalPdf || "").trim().toLowerCase();
+        return idUnico ? `${idUnico}::${nombreNorm}` : nombreNorm;
     }
 
     async function obtenerPdfBufferDesdeIndexedDb(nombrePdf) {
@@ -121,11 +149,54 @@ window.ReportesExportacion = (() => {
         }
     }
 
-    async function guardarArchivoEnCarpetaFs(dirHandle, nombreArchivo, blob) {
+    async function existeArchivoEnCarpetaFs(dirHandle, nombreArchivo) {
+        try {
+            await dirHandle.getFileHandle(nombreArchivo, { create: false });
+            return true;
+        } catch (err) {
+            if (err && err.name === "NotFoundError") {
+                return false;
+            }
+            return false;
+        }
+    }
+
+    async function guardarArchivoEnCarpetaFs(dirHandle, nombreArchivo, blob, { omitirSiExiste = false } = {}) {
+        if (omitirSiExiste && await existeArchivoEnCarpetaFs(dirHandle, nombreArchivo)) {
+            return false;
+        }
         const fileHandle = await dirHandle.getFileHandle(nombreArchivo, { create: true });
         const writable = await fileHandle.createWritable();
         await writable.write(blob);
         await writable.close();
+        return true;
+    }
+
+    function construirFilaHtmlExcel(r) {
+        const f = r.nroContrato ?? r.no_folio ?? r.folio ?? "";
+        const c = r.nombreCliente ?? r.cliente_id ?? r.cliente ?? "";
+        const carpeta = r.carpeta || r.nombreEmpresa || "";
+        const arch = r.archivo || (f ? `${f}_${c}.pdf` : c);
+
+        return `
+            <tr>
+                <td style="text-align: center;">${r.fechaProceso ?? r.fecha_proceso ?? ""}</td>
+                <td style="text-align: center;">${r.fechaContrato ?? r.fecha_contrato ?? ""}</td>
+                <td style="text-align: center;">${r.nroDistribuidor ?? r.distribuidor_id ?? r.distribuidor ?? ""}</td>
+                <td style="text-align: center;">${f}</td>
+                <td>${c}</td>
+                <td>${r.observaciones ?? r.obsHojas ?? ""}</td>
+                <td>${carpeta}</td>
+                <td>${arch}</td>
+            </tr>
+        `;
+    }
+
+    function obtenerClaveFilaRegistro(reg) {
+        const folio = String(reg?.nroContrato ?? reg?.no_folio ?? reg?.folio ?? "").trim().toLowerCase();
+        const cliente = String(reg?.nombreCliente ?? reg?.cliente_id ?? reg?.cliente ?? "").trim().toLowerCase();
+        const fechaProc = String(reg?.fechaProceso ?? reg?.fecha_proceso ?? "").trim().toLowerCase();
+        return `${folio}||${cliente}||${fechaProc}`;
     }
 
     function construirHtmlExcel(registrosFecha) {
@@ -155,47 +226,162 @@ window.ReportesExportacion = (() => {
                     <tbody>
         `;
 
-        registrosFecha.forEach(r => {
-            const f = r.nroContrato || "";
-            const c = r.nombreCliente || "";
-            const arch = r.archivo || (f ? `${f}_${c}.pdf` : c);
-
-            tablaHtml += `
-                <tr>
-                    <td style="text-align: center;">${r.fechaProceso || ""}</td>
-                    <td style="text-align: center;">${r.fechaContrato || ""}</td>
-                    <td style="text-align: center;">${r.nroDistribuidor || ""}</td>
-                    <td style="text-align: center;">${f}</td>
-                    <td>${c}</td>
-                    <td>${r.observaciones || ""}</td>
-                    <td>${r.nombreEmpresa || ""}</td>
-                    <td>${arch}</td>
-                </tr>
-            `;
+        registrosFecha.forEach((r) => {
+            tablaHtml += construirFilaHtmlExcel(r);
         });
 
         tablaHtml += `</tbody></table></body></html>`;
         return tablaHtml;
     }
 
-    async function exportarPaqueteOrganizado(registrosOrdenados, cfgDia, nombreExcel, htmlExcel, tieneRangoManual, unirCortes) {
-        const blobExcel = new Blob([htmlExcel], { type: "application/vnd.ms-excel;charset=utf-8;" });
-        const nombreArchivoExcel = `${nombreExcel}.xls`;
+    function construirNombreExcelEstable(nombreExcel, cfgDia, cortesOrdenados, tieneRangoManual, unirCortes) {
+        const fechaCarpeta = cfgDia.fechaCompletaCarpeta || obtenerFechaCarpetaCompleta();
+        if (unirCortes) {
+            return `reporte_diario_${fechaCarpeta}_CORTES_UNIDOS${cfgDia.esPeriodoDia20AFinMes ? "_cierre_20_fin_mes" : ""}`;
+        }
+        if (tieneRangoManual) {
+            return nombreExcel;
+        }
+        if (cortesOrdenados.length === 1) {
+            return `reporte_diario_${fechaCarpeta}_${cortesOrdenados[0].carpeta}`;
+        }
+        return nombreExcel;
+    }
 
-        const puedeUsarCarpetaSistema = typeof window.showDirectoryPicker === "function";
-        let carpetaDiaHandle = null;
+    async function agregarFilaAExcelExistenteFs(dirHandle, nombreArchivoExcel, registro) {
+        const claveNueva = obtenerClaveFilaRegistro(registro);
+        let htmlActual = "";
 
-        if (puedeUsarCarpetaSistema) {
-            try {
-                const raizHandle = await window.showDirectoryPicker({ mode: "readwrite" });
-                carpetaDiaHandle = await raizHandle.getDirectoryHandle(cfgDia.diaCarpeta, { create: true });
-            } catch (err) {
-                if (err && err.name === "AbortError") {
-                    return;
-                }
-                carpetaDiaHandle = null;
+        try {
+            const fileHandle = await dirHandle.getFileHandle(nombreArchivoExcel, { create: false });
+            const archivo = await fileHandle.getFile();
+            htmlActual = await archivo.text();
+        } catch (err) {
+            if (!err || err.name !== "NotFoundError") {
+                throw err;
             }
         }
+
+        if (!htmlActual.trim()) {
+            const nuevoHtml = construirHtmlExcel([registro]);
+            const blobNuevo = new Blob([nuevoHtml], { type: "application/vnd.ms-excel;charset=utf-8;" });
+            await guardarArchivoEnCarpetaFs(dirHandle, nombreArchivoExcel, blobNuevo);
+            return { agregado: true, duplicado: false };
+        }
+
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(htmlActual, "text/html");
+        const tbody = doc.querySelector("tbody");
+
+        if (!tbody) {
+            const nuevoHtml = construirHtmlExcel([registro]);
+            const blobNuevo = new Blob([nuevoHtml], { type: "application/vnd.ms-excel;charset=utf-8;" });
+            await guardarArchivoEnCarpetaFs(dirHandle, nombreArchivoExcel, blobNuevo);
+            return { agregado: true, duplicado: false };
+        }
+
+        const filasExistentes = Array.from(tbody.querySelectorAll("tr"));
+        const yaExiste = filasExistentes.some((tr) => {
+            const celdas = Array.from(tr.querySelectorAll("td")).map((td) => td.textContent.trim().toLowerCase());
+            const fechaProc = celdas[0] || "";
+            const folio = celdas[3] || "";
+            const cliente = celdas[4] || "";
+            return `${folio}||${cliente}||${fechaProc}` === claveNueva;
+        });
+
+        if (yaExiste) {
+            return { agregado: false, duplicado: true };
+        }
+
+        const tempDiv = document.createElement("div");
+        tempDiv.innerHTML = `<table><tbody>${construirFilaHtmlExcel(registro)}</tbody></table>`;
+        const nuevaTr = tempDiv.querySelector("tbody tr");
+        if (nuevaTr) {
+            tbody.appendChild(nuevaTr);
+        }
+
+        const htmlFinal = "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
+        const blobActualizado = new Blob([htmlFinal], { type: "application/vnd.ms-excel;charset=utf-8;" });
+        await guardarArchivoEnCarpetaFs(dirHandle, nombreArchivoExcel, blobActualizado);
+        return { agregado: true, duplicado: false };
+    }
+
+    async function exportarFilaAExcelExistente(registro, cfgDia, nombreExcelBase) {
+        if (!registro) return;
+        const fechaCarpeta = cfgDia?.fechaCompletaCarpeta || obtenerFechaCarpetaCompleta(registro.fechaProceso);
+        const infoCorte = clasificarCorteRegistro(registro, cfgDia || obtenerConfiguracionDia(registro.fechaProceso));
+        const nombreBase = nombreExcelBase || `reporte_diario_${fechaCarpeta}_${infoCorte.carpeta}`;
+        const nombreArchivoExcel = `${nombreBase}.xls`;
+
+        const puedeUsarCarpetaSistema = typeof window.showDirectoryPicker === "function";
+        if (!puedeUsarCarpetaSistema) return;
+
+        try {
+            const raizHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+            let carpetaFechaHandle = null;
+            let subCarpetaCorte = null;
+
+            if (raizHandle.name === infoCorte.carpeta) {
+                subCarpetaCorte = raizHandle;
+                carpetaFechaHandle = raizHandle;
+            } else if (raizHandle.name === fechaCarpeta) {
+                carpetaFechaHandle = raizHandle;
+                subCarpetaCorte = await carpetaFechaHandle.getDirectoryHandle(infoCorte.carpeta, { create: true });
+            } else {
+                carpetaFechaHandle = await raizHandle.getDirectoryHandle(fechaCarpeta, { create: true });
+                subCarpetaCorte = await carpetaFechaHandle.getDirectoryHandle(infoCorte.carpeta, { create: true });
+            }
+
+            const resExcel = await agregarFilaAExcelExistenteFs(carpetaFechaHandle, nombreArchivoExcel, registro);
+
+            const nombreFinalPdf = obtenerNombrePdfLimpio(registro);
+            let pdfGuardado = false;
+            if (nombreFinalPdf) {
+                const itemDb = await obtenerPdfBufferDesdeIndexedDb(nombreFinalPdf);
+                if (itemDb && itemDb.buffer) {
+                    const blobPdf = new Blob([itemDb.buffer], { type: itemDb.tipo || "application/pdf" });
+                    pdfGuardado = await guardarArchivoEnCarpetaFs(subCarpetaCorte, nombreFinalPdf, blobPdf, { omitirSiExiste: true });
+                }
+            }
+
+            if (resExcel.duplicado && !pdfGuardado) {
+                alert(`ℹ La fila y el PDF ya existían en "${nombreArchivoExcel}" y "${infoCorte.carpeta}". No se duplicaron.`);
+            } else if (resExcel.duplicado) {
+                alert(`ℹ La fila ya estaba en "${nombreArchivoExcel}" (no se duplicó). PDF verificado en "${infoCorte.carpeta}".`);
+            } else {
+                alert(`✔ Fila agregada a "${nombreArchivoExcel}" y PDF verificado en "${infoCorte.carpeta}".`);
+            }
+        } catch (err) {
+            if (err && err.name === "AbortError") {
+                return;
+            }
+            console.error("Error exportando fila al Excel existente:", err);
+        }
+    }
+
+    async function guardarPdfsDeGrupoEnCarpeta(grupo, dirHandle, { omitirSiExiste = true } = {}) {
+        if (!grupo) return;
+        const pdfsVistosEnCorte = new Set();
+
+        for (const reg of grupo.items) {
+            const nombreFinalPdf = obtenerNombrePdfLimpio(reg);
+            if (!nombreFinalPdf) continue;
+
+            const claveUnica = obtenerClaveUnicaPdfEnCorte(reg, nombreFinalPdf);
+            if (pdfsVistosEnCorte.has(claveUnica)) continue;
+            pdfsVistosEnCorte.add(claveUnica);
+
+            const itemDb = await obtenerPdfBufferDesdeIndexedDb(nombreFinalPdf);
+            if (itemDb && itemDb.buffer) {
+                const blobPdf = new Blob([itemDb.buffer], { type: itemDb.tipo || "application/pdf" });
+                await guardarArchivoEnCarpetaFs(dirHandle, nombreFinalPdf, blobPdf, { omitirSiExiste });
+            }
+        }
+    }
+
+    async function exportarPaqueteOrganizado(registrosOrdenados, cfgDia, nombreExcel, htmlExcel, tieneRangoManual, unirCortes) {
+        const fechaCarpeta = cfgDia.fechaCompletaCarpeta || obtenerFechaCarpetaCompleta();
+        const blobExcel = new Blob([htmlExcel], { type: "application/vnd.ms-excel;charset=utf-8;" });
 
         const gruposPorCorte = new Map();
         registrosOrdenados.forEach((reg) => {
@@ -210,65 +396,93 @@ window.ReportesExportacion = (() => {
         });
 
         const cortesOrdenados = Array.from(gruposPorCorte.values()).sort((a, b) => a.orden - b.orden);
+        const nombreBaseEstable = construirNombreExcelEstable(
+            nombreExcel,
+            cfgDia,
+            cortesOrdenados,
+            tieneRangoManual,
+            unirCortes
+        );
+        const nombreArchivoExcel = `${nombreBaseEstable}.xls`;
 
-        if (carpetaDiaHandle) {
-            await guardarArchivoEnCarpetaFs(carpetaDiaHandle, nombreArchivoExcel, blobExcel);
+        const puedeUsarCarpetaSistema = typeof window.showDirectoryPicker === "function";
+        let carpetaFechaHandle = null;
+        let carpetaCorteDirecta = null;
+
+        if (puedeUsarCarpetaSistema) {
+            try {
+                const raizHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+                const corteCoincidente = cortesOrdenados.find((g) => g.carpeta === raizHandle.name);
+
+                if (corteCoincidente && !unirCortes) {
+                    carpetaCorteDirecta = {
+                        carpeta: corteCoincidente.carpeta,
+                        handle: raizHandle
+                    };
+                } else if (raizHandle.name === fechaCarpeta) {
+                    carpetaFechaHandle = raizHandle;
+                } else {
+                    carpetaFechaHandle = await raizHandle.getDirectoryHandle(fechaCarpeta, { create: true });
+                }
+            } catch (err) {
+                if (err && err.name === "AbortError") {
+                    return;
+                }
+                carpetaFechaHandle = null;
+                carpetaCorteDirecta = null;
+            }
+        }
+
+        if (carpetaCorteDirecta) {
+            const grupo = cortesOrdenados.find((g) => g.carpeta === carpetaCorteDirecta.carpeta);
+            await guardarPdfsDeGrupoEnCarpeta(grupo, carpetaCorteDirecta.handle, { omitirSiExiste: true });
+            alert(`✔ PDFs verificados en "${carpetaCorteDirecta.carpeta}" (los ya existentes no se duplicaron).`);
+            return;
+        }
+
+        if (carpetaFechaHandle) {
+            await guardarArchivoEnCarpetaFs(carpetaFechaHandle, nombreArchivoExcel, blobExcel);
 
             for (const grupo of cortesOrdenados) {
                 const subCarpetaCorte = unirCortes
-                    ? carpetaDiaHandle
-                    : await carpetaDiaHandle.getDirectoryHandle(grupo.carpeta, { create: true });
-
-                for (const reg of grupo.items) {
-                    const folio = String(reg.nroContrato || "").trim();
-                    const cliente = String(reg.nombreCliente || "").trim();
-                    const basePdf = reg.archivo
-                        ? String(reg.archivo).trim()
-                        : ((folio && cliente) ? `${folio}_${cliente}.pdf` : "");
-                    if (!basePdf) continue;
-
-                    const itemDb = await obtenerPdfBufferDesdeIndexedDb(basePdf);
-                    if (itemDb && itemDb.buffer) {
-                        const blobPdf = new Blob([itemDb.buffer], { type: itemDb.tipo || "application/pdf" });
-                        const nombreFinalPdf = basePdf.toLowerCase().endsWith(".pdf") ? basePdf : `${basePdf}.pdf`;
-                        await guardarArchivoEnCarpetaFs(subCarpetaCorte, nombreFinalPdf, blobPdf);
-                    }
-                }
+                    ? carpetaFechaHandle
+                    : await carpetaFechaHandle.getDirectoryHandle(grupo.carpeta, { create: true });
+                await guardarPdfsDeGrupoEnCarpeta(grupo, subCarpetaCorte, { omitirSiExiste: true });
             }
 
             const detalleOrigen = tieneRangoManual ? "rango horario buscado" : "corte del día";
-            alert(`✔ Exportado en carpeta "${cfgDia.diaCarpeta}" por cortes en orden (${detalleOrigen}).`);
+            alert(`✔ Exportado en carpeta "${fechaCarpeta}" (${detalleOrigen}) y archivo "${nombreArchivoExcel}".`);
             return;
         }
 
         const urlExcel = URL.createObjectURL(blobExcel);
         const linkExcel = document.createElement("a");
         linkExcel.href = urlExcel;
-        linkExcel.download = `${cfgDia.diaCarpeta}_${nombreArchivoExcel}`;
+        linkExcel.download = `${fechaCarpeta}_${nombreArchivoExcel}`;
         document.body.appendChild(linkExcel);
         linkExcel.click();
         document.body.removeChild(linkExcel);
         setTimeout(() => URL.revokeObjectURL(urlExcel), 1500);
 
         for (const grupo of cortesOrdenados) {
+            const pdfsVistosEnCorte = new Set();
             for (const reg of grupo.items) {
-                const folio = String(reg.nroContrato || "").trim();
-                const cliente = String(reg.nombreCliente || "").trim();
-                const basePdf = reg.archivo
-                    ? String(reg.archivo).trim()
-                    : ((folio && cliente) ? `${folio}_${cliente}.pdf` : "");
-                if (!basePdf) continue;
+                const nombreLimpio = obtenerNombrePdfLimpio(reg);
+                if (!nombreLimpio) continue;
 
-                const itemDb = await obtenerPdfBufferDesdeIndexedDb(basePdf);
+                const claveUnica = obtenerClaveUnicaPdfEnCorte(reg, nombreLimpio);
+                if (pdfsVistosEnCorte.has(claveUnica)) continue;
+                pdfsVistosEnCorte.add(claveUnica);
+
+                const itemDb = await obtenerPdfBufferDesdeIndexedDb(nombreLimpio);
                 if (itemDb && itemDb.buffer) {
                     const blobPdf = new Blob([itemDb.buffer], { type: itemDb.tipo || "application/pdf" });
                     const urlPdf = URL.createObjectURL(blobPdf);
                     const linkPdf = document.createElement("a");
                     linkPdf.href = urlPdf;
-                    const nombreLimpio = basePdf.toLowerCase().endsWith(".pdf") ? basePdf : `${basePdf}.pdf`;
                     linkPdf.download = unirCortes
-                        ? `${cfgDia.diaCarpeta}_${nombreLimpio}`
-                        : `${cfgDia.diaCarpeta}_${grupo.carpeta}_${nombreLimpio}`;
+                        ? `${fechaCarpeta}_${nombreLimpio}`
+                        : `${fechaCarpeta}_${grupo.carpeta}_${nombreLimpio}`;
                     document.body.appendChild(linkPdf);
                     linkPdf.click();
                     document.body.removeChild(linkPdf);
@@ -286,6 +500,7 @@ window.ReportesExportacion = (() => {
         obtenerCorteActualVentana,
         resolverHoraRegistro,
         construirHtmlExcel,
+        exportarFilaAExcelExistente,
         exportarPaqueteOrganizado
     };
 })();

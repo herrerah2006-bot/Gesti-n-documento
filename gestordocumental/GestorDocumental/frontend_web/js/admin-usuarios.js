@@ -1,6 +1,12 @@
 (function () {
     let usuariosMysqlCache = [];
+    let tsCacheUsuarios = 0;
+    let ultimoUsuarioRenderPanel = null;
+    let ultimoRolRenderPanel = null;
+
     const URL_BACKEND_POR_DEFECTO = "https://gesti-n-documento.onrender.com";
+    const CACHE_TTL_MS = 45000;
+    const FETCH_TIMEOUT_MS = 10000;
 
     function obtenerUrlBackendLocal() {
         try {
@@ -43,6 +49,16 @@
         window.obtenerUrlBaseBackend = obtenerUrlBackendLocal;
     }
 
+    async function fetchConTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            return await fetch(url, { ...options, signal: controller.signal });
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     function normalizarFilaMysql(u) {
         const nombreUsuario = u.usuario_cedula ?? u.usuario ?? u.user ?? u.username ?? u.nombre ?? "";
         const passUsuario = u.contrasena ?? u.clave ?? u.password ?? "";
@@ -59,7 +75,16 @@
         };
     }
 
-    async function cargarUsuariosDesdeMysql() {
+    function invalidarCacheUsuarios() {
+        usuariosMysqlCache = [];
+        tsCacheUsuarios = 0;
+    }
+
+    async function cargarUsuariosDesdeMysql({ forzarRed = false } = {}) {
+        if (!forzarRed && usuariosMysqlCache.length > 0 && (Date.now() - tsCacheUsuarios) < CACHE_TTL_MS) {
+            return usuariosMysqlCache;
+        }
+
         const baseUrl = obtenerUrlBackendLocal();
         if (!baseUrl) {
             console.error("❌ Sin URL de backend para cargar usuarios desde MySQL.");
@@ -67,7 +92,7 @@
         }
 
         try {
-            const resp = await fetch(`${baseUrl}/api/usuarios`, { method: "GET" });
+            const resp = await fetchConTimeout(`${baseUrl}/api/usuarios`, { method: "GET" });
             if (!resp.ok) {
                 console.error(`❌ Error HTTP ${resp.status} al cargar usuarios desde MySQL.`);
                 return [];
@@ -78,9 +103,14 @@
                 : (Array.isArray(data.usuarios) ? data.usuarios : (Array.isArray(data.data) ? data.data : []));
 
             usuariosMysqlCache = lista.map(normalizarFilaMysql).filter((u) => u.usuario);
+            tsCacheUsuarios = Date.now();
             return usuariosMysqlCache;
         } catch (err) {
-            console.error("❌ Error de conexión al cargar usuarios desde MySQL:", err);
+            if (err && err.name === "AbortError") {
+                console.warn("⏱ Tiempo de espera agotado al consultar usuarios en MySQL.");
+            } else {
+                console.error("❌ Error de conexión al cargar usuarios desde MySQL:", err);
+            }
             return [];
         }
     }
@@ -95,7 +125,7 @@
         const url = id !== null && id !== undefined && id !== "" ? `${rutaBase}/${id}` : rutaBase;
 
         try {
-            const resp = await fetch(url, {
+            const resp = await fetchConTimeout(url, {
                 method: metodo,
                 headers: { "Content-Type": "application/json; charset=UTF-8" },
                 body: JSON.stringify(payload)
@@ -107,12 +137,15 @@
             }
             return { ok: true, data };
         } catch (err) {
+            const motivo = err && err.name === "AbortError"
+                ? "Tiempo de espera agotado con el servidor."
+                : (err.message || "No se pudo conectar con el servidor/MySQL.");
             console.error(`❌ [${metodo} ${url}] Fallo de conexión a MySQL/backend:`, err);
-            return { ok: false, motivo: err.message || "No se pudo conectar con el servidor/MySQL." };
+            return { ok: false, motivo };
         }
     }
 
-    function actualizarPantallaContadores() {
+    function actualizarPantallaContadores(forzarPanel = false) {
         const st = window.IndexamientoStorage;
         const usuarioActual = st && typeof st.obtenerClaveUsuarioActual === "function"
             ? st.obtenerClaveUsuarioActual()
@@ -133,16 +166,31 @@
         let panelAdmin = document.getElementById("panelContadoresUsuariosAdmin");
         if (!esAdmin) {
             if (panelAdmin) panelAdmin.remove();
+            ultimoUsuarioRenderPanel = usuarioActual;
+            ultimoRolRenderPanel = false;
             return;
         }
 
-        const anchor = spanSi ? spanSi.parentElement : document.body;
+        const destinoAdmin = document.getElementById("contenedorAdminLateral");
+        const anchor = destinoAdmin || (spanSi ? spanSi.parentElement : null);
         if (!anchor) return;
+
+        if (!forzarPanel && panelAdmin && ultimoUsuarioRenderPanel === usuarioActual && ultimoRolRenderPanel === esAdmin) {
+            if (destinoAdmin && panelAdmin.parentElement !== destinoAdmin) {
+                destinoAdmin.appendChild(panelAdmin);
+            }
+            return;
+        }
+
+        ultimoUsuarioRenderPanel = usuarioActual;
+        ultimoRolRenderPanel = esAdmin;
 
         if (!panelAdmin) {
             panelAdmin = document.createElement("div");
             panelAdmin.id = "panelContadoresUsuariosAdmin";
             panelAdmin.className = "admin-panel-box";
+            anchor.appendChild(panelAdmin);
+        } else if (panelAdmin.parentElement !== anchor) {
             anchor.appendChild(panelAdmin);
         }
 
@@ -159,13 +207,13 @@
         }
     }
 
-    window.abrirPestanaUnicaUsuariosAdmin = async function () {
+    window.abrirPestanaUnicaUsuariosAdmin = async function (forzarRecarga = false) {
         if (typeof esAdminActual === "function" && !esAdminActual()) {
             alert("⚠ Acceso denegado: solo el administrador puede gestionar usuarios.");
             return;
         }
 
-        const lista = await cargarUsuariosDesdeMysql();
+        const lista = await cargarUsuariosDesdeMysql({ forzarRed: forzarRecarga });
 
         let modal = document.getElementById("pestanaUnicaUsuariosGestor");
         if (modal) modal.remove();
@@ -223,8 +271,9 @@
                 return alert(`⚠ No se pudo crear en MySQL (${resPost.motivo}).`);
             }
 
+            invalidarCacheUsuarios();
             modal.remove();
-            await window.abrirPestanaUnicaUsuariosAdmin();
+            await window.abrirPestanaUnicaUsuariosAdmin(true);
             alert("✔ Usuario creado en MySQL.");
         };
 
@@ -272,8 +321,10 @@
                     }
                 } catch (_) {}
 
+                invalidarCacheUsuarios();
                 modal.remove();
-                await window.abrirPestanaUnicaUsuariosAdmin();
+                actualizarPantallaContadores(true);
+                await window.abrirPestanaUnicaUsuariosAdmin(true);
                 alert("✔ Contraseña y usuario guardados en MySQL.");
             };
         });
@@ -294,16 +345,24 @@
                     return alert(`⚠ No se pudo eliminar de MySQL (${resDel.motivo}).`);
                 }
 
+                invalidarCacheUsuarios();
                 modal.remove();
-                await window.abrirPestanaUnicaUsuariosAdmin();
+                await window.abrirPestanaUnicaUsuariosAdmin(true);
                 alert("✔ Usuario eliminado de MySQL.");
             };
         });
     };
 
     document.addEventListener("DOMContentLoaded", () => {
-        cargarUsuariosDesdeMysql();
-        setTimeout(actualizarPantallaContadores, 200);
+        setTimeout(() => {
+            actualizarPantallaContadores(true);
+            if (typeof esAdminActual === "function" && esAdminActual()) {
+                cargarUsuariosDesdeMysql({ forzarRed: false });
+            }
+        }, 120);
     });
-    setInterval(actualizarPantallaContadores, 1500);
+
+    window.addEventListener("pageshow", () => {
+        actualizarPantallaContadores(false);
+    });
 })();

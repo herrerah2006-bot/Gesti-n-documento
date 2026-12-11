@@ -1,17 +1,21 @@
+/* css/admin-usuarios.css */
 .admin-panel-box {
-    margin-top: 8px;
+    margin-top: 6px;
     padding: 8px 10px;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    background: #0f172a;
-    color: #e2e8f0;
-    font-size: 12px;
+    border: 1px solid var(--gd-borde-claro, #dbe1e8);
+    border-radius: var(--gd-radio-md, 8px);
+    background: var(--gd-bg-suave, #f3f5f8);
+    color: var(--gd-texto-oscuro, #1e293b);
+    font-size: 11.5px;
+    box-shadow: var(--gd-sombra-card, 0 1px 2px rgba(15, 23, 42, 0.04));
 }
 
 .admin-panel-title {
     font-weight: 700;
     margin-bottom: 4px;
-    color: #38bdf8;
+    color: var(--gd-azul-oscuro, #1d4ed8);
+    font-size: 11px;
+    letter-spacing: 0.01em;
 }
 
 .admin-panel-actions {
@@ -22,19 +26,27 @@
 }
 
 .admin-btn-primary {
-    padding: 4px 10px;
-    border: 0;
-    border-radius: 4px;
-    background: #2563eb;
-    color: #fff;
-    cursor: pointer;
+    padding: 5px 10px;
     font-size: 11px;
+    font-weight: 600;
+    border-radius: var(--gd-radio-sm, 6px);
+    background: var(--gd-azul, #2563eb);
+    color: #ffffff;
+    border: 1px solid var(--gd-azul, #2563eb);
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.admin-btn-primary:hover {
+    background: var(--gd-azul-oscuro, #1d4ed8);
+    border-color: var(--gd-azul-oscuro, #1d4ed8);
 }
 
 .admin-modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(15, 23, 42, 0.75);
+    background: rgba(15, 23, 42, 0.45);
+    backdrop-filter: blur(2px);
     z-index: 99999;
     display: flex;
     align-items: center;
@@ -44,63 +56,99 @@
 
 .admin-modal-card {
     width: 100%;
-    max-width: 640px;
-    background: #0f172a;
-    color: #f8fafc;
-    border: 1px solid #334155;
-    border-radius: 10px;
-    padding: 18px;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+    max-width: 660px;
+    background: var(--gd-bg-claro, #ffffff);
+    color: var(--gd-texto-oscuro, #1e293b);
+    border: 1px solid var(--gd-borde-claro, #dbe1e8);
+    border-radius: var(--gd-radio-lg, 10px);
+    padding: 18px 20px;
+    box-shadow: 0 18px 40px rgba(15, 23, 42, 0.16);
 }
 
 .admin-modal-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 12px;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--gd-borde-suave, #e6eaf0);
 }
 
 .admin-modal-title {
     margin: 0;
-    font-size: 16px;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--gd-texto-oscuro, #1e293b);
 }
 
 .admin-btn-close {
-    padding: 4px 10px;
-    border: 0;
-    border-radius: 4px;
-    background: #334155;
-    color: #fff;
+    padding: 5px 11px;
+    font-size: 11px;
+    font-weight: 600;
+    border-radius: var(--gd-radio-sm, 6px);
+    background: var(--gd-bg-suave, #f3f5f8);
+    color: var(--gd-texto-oscuro, #1e293b);
+    border: 1px solid var(--gd-borde-claro, #dbe1e8);
     cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.admin-btn-close:hover {
+    background: #e2e8f0;
 }
 
 .admin-create-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr 120px auto;
+    grid-template-columns: 1fr 1fr 130px auto;
     gap: 8px;
     margin-bottom: 14px;
+    padding: 10px;
+    background: var(--gd-bg-suave, #f3f5f8);
+    border: 1px solid var(--gd-borde-suave, #e6eaf0);
+    border-radius: var(--gd-radio-md, 8px);
+}
+
+.admin-input-dark,
+.admin-input-row {
+    border-radius: var(--gd-radio-sm, 6px);
+    border: 1px solid var(--gd-borde-claro, #dbe1e8);
+    color: var(--gd-texto-oscuro, #1e293b);
+    font-size: 12px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.admin-input-dark:focus,
+.admin-input-row:focus {
+    outline: none;
+    border-color: var(--gd-azul, #2563eb);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 .admin-input-dark {
-    padding: 7px;
-    border-radius: 4px;
-    border: 1px solid #475569;
-    background: #1e293b;
-    color: #fff;
+    padding: 7px 9px;
+    background: var(--gd-bg-claro, #ffffff);
 }
 
 .admin-btn-create {
-    padding: 7px 12px;
-    border: 0;
-    border-radius: 4px;
-    background: #2563eb;
-    color: #fff;
+    padding: 7px 14px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: var(--gd-radio-sm, 6px);
+    background: var(--gd-azul, #2563eb);
+    color: #ffffff;
+    border: 1px solid var(--gd-azul, #2563eb);
     cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.admin-btn-create:hover {
+    background: var(--gd-azul-oscuro, #1d4ed8);
 }
 
 .admin-list-scroll {
     max-height: 320px;
-    overflow: auto;
+    overflow-y: auto;
+    padding-right: 2px;
 }
 
 .admin-user-row {
@@ -108,40 +156,56 @@
     grid-template-columns: 1fr 1fr auto auto;
     gap: 8px;
     align-items: center;
-    padding: 8px;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    background: #1e293b;
+    padding: 8px 10px;
+    border: 1px solid var(--gd-borde-suave, #e6eaf0);
+    border-radius: var(--gd-radio-md, 8px);
+    background: var(--gd-bg-claro, #ffffff);
     margin-bottom: 8px;
+    box-shadow: var(--gd-sombra-card, 0 1px 2px rgba(15, 23, 42, 0.04));
 }
 
 .admin-input-row {
-    padding: 6px;
-    border-radius: 4px;
-    border: 1px solid #475569;
-    background: #0f172a;
-    color: #fff;
+    padding: 6px 8px;
+    background: var(--gd-bg-suave, #f8fafc);
 }
 
 .admin-btn-save {
-    padding: 6px 10px;
-    border: 0;
-    border-radius: 4px;
-    background: #16a34a;
-    color: #fff;
+    padding: 6px 11px;
+    font-size: 11px;
+    font-weight: 600;
+    border-radius: var(--gd-radio-sm, 6px);
+    background: var(--gd-verde, #16a34a);
+    color: #ffffff;
+    border: 1px solid var(--gd-verde, #16a34a);
     cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.admin-btn-save:hover {
+    background: #15803d;
 }
 
 .admin-btn-delete {
-    padding: 6px 10px;
-    border: 0;
-    border-radius: 4px;
-    background: #dc2626;
-    color: #fff;
+    padding: 6px 11px;
+    font-size: 11px;
+    font-weight: 600;
+    border-radius: var(--gd-radio-sm, 6px);
+    background: #fef2f2;
+    color: var(--gd-rojo, #dc2626);
+    border: 1px solid #fecaca;
     cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.admin-btn-delete:hover {
+    background: var(--gd-rojo, #dc2626);
+    color: #ffffff;
+    border-color: var(--gd-rojo, #dc2626);
 }
 
 .admin-empty-text {
-    color: #94a3b8;
-    font-size: 13px;
+    color: #64748b;
+    font-size: 12.5px;
+    text-align: center;
+    padding: 16px 8px;
 }

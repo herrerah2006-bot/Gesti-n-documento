@@ -25,7 +25,13 @@
         }
     }
 
-    // Helper global para usar en las demás vistas y tablas
+    function limpiarEstadoSesionAlSalir() {
+        try {
+            sessionStorage.removeItem("ultimo_usuario_indexamiento");
+            sessionStorage.removeItem("ultimo_usuario_tiempos");
+        } catch (_) {}
+    }
+
     window.GestorPermisos = {
         obtenerSesion,
         obtenerRol: obtenerRolActual,
@@ -40,7 +46,7 @@
             if (typeof window.HistorialBorradosManager === "function") {
                 const mgr = new window.HistorialBorradosManager("control_tiempos");
                 mgr.agregar({
-                    tipo, // "fila" | "tabla" | "contador"
+                    tipo,
                     detalle,
                     usuario: sesion.user || "desconocido",
                     rol: sesion.rol || "sin_rol",
@@ -51,7 +57,7 @@
             const historial = JSON.parse(localStorage.getItem("historial_borrados")) || [];
             historial.unshift({
                 id: Date.now(),
-                tipo, // "fila" | "tabla" | "contador"
+                tipo,
                 detalle,
                 usuario: sesion.user || "desconocido",
                 rol: sesion.rol || "sin_rol",
@@ -59,6 +65,7 @@
                 creadoEn: Date.now(),
                 datos
             });
+            if (historial.length > 50) historial.length = 50;
             localStorage.setItem("historial_borrados", JSON.stringify(historial));
         }
     };
@@ -72,7 +79,6 @@
         const isReporte = path.includes("reporte.html");
         const isControlTiempos = path.includes("control-tiempos.html");
 
-        // Si el rol es lector y está en Indexamiento o Control Tiempos, redirigir a Búsqueda
         if (rol === "lector" && (isIndex || isControlTiempos)) {
             window.location.replace("busqueda.html");
             return;
@@ -82,6 +88,7 @@
         if (!navContainer) return;
 
         const sesion = obtenerSesion();
+        const nombreUsuario = sesion && sesion.user ? String(sesion.user) : "Invitado";
 
         const badgeColor =
             rol === "administrador"
@@ -101,7 +108,7 @@
                 <span class="font-bold text-gray-500 px-1 mb-1 text-[10px] uppercase">Menú</span>
 
                 <div class="px-1.5 py-1 rounded bg-white border border-gray-200 mb-1">
-                    <div class="font-semibold text-slate-800 truncate">${sesion && sesion.user ? sesion.user : "Invitado"}</div>
+                    <div id="navUsuarioNombre" class="font-semibold text-slate-800 truncate"></div>
                     <span class="inline-block mt-0.5 px-1.5 py-0.5 text-[9px] font-bold rounded border ${badgeColor}">${rol}</span>
                 </div>
                 
@@ -114,11 +121,15 @@
             </div>
         `;
 
+        const elNombre = document.getElementById("navUsuarioNombre");
+        if (elNombre) elNombre.textContent = nombreUsuario;
+
         const btnSalir = document.getElementById("menuSalir");
         if (btnSalir) {
             btnSalir.addEventListener("click", () => {
                 if (confirm("¿Estás seguro de que deseas salir del sistema?")) {
                     guardarNombreAntesDeSalir();
+                    limpiarEstadoSesionAlSalir();
                     localStorage.removeItem("sesion_activa");
                     localStorage.removeItem("sesion_usuario");
                     window.location.href = "login.html?salir=1";

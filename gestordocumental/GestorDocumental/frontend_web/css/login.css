@@ -31,9 +31,6 @@
     position: fixed;
     inset: 0;
     z-index: 60;
-    display: flex;
-    align-items: center;
-    justify-content: center;
     padding: 1.5rem;
     background:
         radial-gradient(circle at 50% 42%, rgba(99, 102, 241, 0.28), transparent 58%),
@@ -59,7 +56,7 @@
     max-width: 24rem;
     width: 100%;
     padding: 1.75rem;
-    border-radius: 1rem;
+    border-radius: var(--gd-radio-lg, 1rem);
     background: rgba(15, 23, 42, 0.72);
     border: 1px solid rgba(129, 140, 248, 0.32);
     box-shadow: 0 25px 60px rgba(0, 0, 0, 0.65), 0 0 40px rgba(79, 70, 229, 0.22);
@@ -69,9 +66,6 @@
     position: relative;
     width: 7.25rem;
     height: 7.25rem;
-    display: flex;
-    align-items: center;
-    justify-content: center;
     perspective: 700px;
     cursor: pointer;
     user-select: none;
@@ -105,12 +99,9 @@
     height: 4.9rem;
     border-radius: 1.25rem;
     padding: 0.45rem;
-    background: linear-gradient(145deg, rgba(30, 41, 59, 0.95), rgba(15, 23, 42, 0.98));
+    background: linear-gradient(145deg, rgba(30, 41, 59, 0.95), var(--gd-bg-oscuro, #0f172a));
     border: 1px solid rgba(165, 180, 252, 0.45);
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55), inset 0 0 14px rgba(56, 189, 248, 0.28);
-    display: flex;
-    align-items: center;
-    justify-content: center;
     overflow: hidden;
     transform-style: preserve-3d;
     animation: reboteYBrillo 2.1s ease-in-out infinite;

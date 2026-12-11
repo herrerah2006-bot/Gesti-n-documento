@@ -8,6 +8,9 @@
 
     <script src="https://cdn.tailwindcss.com"></script>
 
+    <link rel="icon" type="image/png"
+        href="https://media.licdn.com/dms/image/v2/D4D0BAQEOgR-gXG9TeQ/company-logo_200_200/B4DZ8oiBOpJwAE-/0/1783091434951/itsanet_logo?e=2147483647&v=beta&t=hipCuasSrAzDkMeKcAm6U2gelY2R337rw3pHmNZwNPM">
+    <link rel="stylesheet" href="css/base-madre.css">
     <link rel="stylesheet" href="css/estilos.css">
     <link rel="stylesheet" href="css/buttons.css">
     <link rel="stylesheet" href="css/admin-usuarios.css">
@@ -22,8 +25,10 @@
         </div>
         <div class="flex items-center space-x-3">
             <span id="headerUsuarioTexto" class="text-gray-300 text-[11px]">Usuario</span>
-            <span id="headerRolBadge" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-gray-200">rol</span>
-            <div id="headerInicialAvatar" class="w-6 h-6 bg-indigo-600 rounded-full flex items-center justify-center font-bold text-xs">U</div>
+            <span id="headerRolBadge"
+                class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-gray-200">rol</span>
+            <div id="headerInicialAvatar"
+                class="w-6 h-6 bg-indigo-600 rounded-full flex items-center justify-center font-bold text-xs">U</div>
         </div>
     </header>
 
@@ -40,8 +45,8 @@
         <aside class="flex bg-white border-r border-gray-300 overflow-y-auto" id="nav-container">
         </aside>
 
-        <main class="busqueda-main">
-            <div class="busqueda-header">
+        <main class="gd-vista-main">
+            <div class="gd-vista-header">
                 <h2 class="text-base font-bold text-slate-800">Búsqueda de Contratos</h2>
                 <div class="flex flex-wrap gap-2">
                     <button id="btnActualizarInformacion" type="button"
@@ -51,8 +56,6 @@
                     <button id="btnLimpiarBusqueda" type="button"
                         class="bg-slate-600 text-white px-3 py-1 rounded text-xs hover:bg-slate-500 cursor-pointer">Limpiar
                         Filtros</button>
-
-                    <!-- Control exclusivo para administrador -->
                     <button id="btnBorrarTablaContratos" type="button"
                         class="hidden bg-red-600 text-white px-3 py-1 rounded text-xs hover:bg-red-500 cursor-pointer">
                         Borrar Tabla
@@ -60,7 +63,6 @@
                 </div>
             </div>
 
-            <!-- Barra de búsqueda rápida base -->
             <div class="busqueda-filtros">
                 <div>
                     <label class="block font-medium text-gray-700 mb-1">Buscar por No. de Contrato / Folio:</label>
@@ -79,8 +81,8 @@
                 </div>
             </div>
 
-            <div class="busqueda-tabla-wrap">
-                <table class="busqueda-tabla">
+            <div class="gd-tabla-wrap gd-scroll-suave">
+                <table class="gd-tabla">
                     <thead>
                         <tr>
                             <th>Fecha de Proceso</th>
@@ -94,7 +96,8 @@
                     </thead>
                     <tbody id="tablaBusquedaBody">
                         <tr>
-                            <td colspan="7" class="p-4 text-center text-gray-500">Ingresa un criterio de búsqueda para mostrar registros.</td>
+                            <td colspan="7" class="p-4 text-center text-gray-500">Ingresa un criterio de búsqueda para
+                                mostrar registros.</td>
                         </tr>
                     </tbody>
                 </table>
@@ -103,14 +106,12 @@
 
     </div>
 
-    <script src="js/indexamiento-storage.js"></script>
-    <script src="js/admin-usuarios.js"></script>
     <script src="js/nav.js"></script>
     <script src="js/busqueda.js"></script>
     <script>
         document.addEventListener("DOMContentLoaded", () => {
             let sesion = null;
-            try { sesion = JSON.parse(localStorage.getItem("sesion_usuario")); } catch {}
+            try { sesion = JSON.parse(localStorage.getItem("sesion_usuario")); } catch { }
 
             const rol = sesion && sesion.rol ? sesion.rol : "lector";
             const esAdmin = rol === "administrador";
@@ -129,27 +130,6 @@
                 avisoRol.textContent = "Modo Usuario: consulta y búsqueda operativa.";
             } else {
                 avisoRol.textContent = "Modo Lector: solo consulta de registros.";
-            }
-
-            const btnBorrarTabla = document.getElementById("btnBorrarTablaContratos");
-            if (btnBorrarTabla) {
-                btnBorrarTabla.addEventListener("click", () => {
-                    if (!esAdmin) return;
-                    const lista = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
-                    if (!confirm("¿Seguro que deseas borrar los registros locales de la tabla de contratos?")) return;
-                    localStorage.setItem("contratos_indexados", JSON.stringify([]));
-                    const tbody = document.getElementById("tablaBusquedaBody");
-                    if (tbody) {
-                        tbody.innerHTML = `
-                            <tr>
-                                <td colspan="7" class="p-4 text-center text-gray-500">Tabla borrada. Ingresa un criterio de búsqueda para mostrar registros.</td>
-                            </tr>
-                        `;
-                    }
-                    if (lista.length === 0) {
-                        alert("Tabla limpiada.");
-                    }
-                });
             }
         });
     </script>

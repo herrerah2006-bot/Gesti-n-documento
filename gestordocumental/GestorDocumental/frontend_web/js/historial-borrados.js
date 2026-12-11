@@ -1,95 +1,39 @@
-class HistorialBorradosManager {
-    static TTL_24_HORAS_MS = 24 * 60 * 60 * 1000;
+const CLAVE_HISTORIAL_BORRADOS = "historial_borrados";
+const CLAVE_ULTIMA_LIMPIEZA_HISTORIAL = "ultima_limpieza_historial_24h";
+const INTERVALO_24H_MS = 24 * 60 * 60 * 1000;
 
-    static CLAVES_POR_ORIGEN = {
-        indexamiento: "historial_borrados_indexamiento",
-        reportes: "historial_borrados_reportes",
-        control_tiempos: "historial_borrados_control_tiempos"
-    };
+function purgarHistorialCada24Horas() {
+    const ahora = Date.now();
+    let hist = [];
 
-    constructor(origen) {
-        this.origen = origen || "general";
-        this.clave = HistorialBorradosManager.CLAVES_POR_ORIGEN[this.origen]
-            || `historial_borrados_${this.origen}`;
+    try {
+        hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL_BORRADOS) || "[]");
+        if (!Array.isArray(hist)) hist = [];
+    } catch {
+        hist = [];
     }
 
-    static obtenerTimestamp(item) {
-        if (item && typeof item.creadoEn === "number" && !Number.isNaN(item.creadoEn)) {
-            return item.creadoEn;
-        }
-        if (item && item.fecha) {
-            const parsed = Date.parse(item.fecha);
-            if (!Number.isNaN(parsed)) return parsed;
-        }
-        return Date.now();
+    // Filtra registros con más de 24 horas (si un registro antiguo no tiene id numérico válido, se conserva salvo que pase un ciclo completo)
+    const filtrados = hist.filter((item) => {
+        if (!item) return false;
+        const marcaTiempo = typeof item.id === "number" && item.id > 1000000000000
+            ? item.id
+            : Date.parse(item.fecha || "");
+        if (Number.isNaN(marcaTiempo)) return true;
+        return (ahora - marcaTiempo) < INTERVALO_24H_MS;
+    });
+
+    if (filtrados.length !== hist.length) {
+        localStorage.setItem(CLAVE_HISTORIAL_BORRADOS, JSON.stringify(filtrados));
     }
 
-    static limpiarTodosLosHistorialesVencidos(ahora = Date.now()) {
-        const clavesConocidas = Object.values(HistorialBorradosManager.CLAVES_POR_ORIGEN);
-        const clavesDinamicas = [];
-
-        for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (k && k.startsWith("historial_borrados") && !clavesConocidas.includes(k)) {
-                clavesDinamicas.push(k);
-            }
-        }
-
-        [...clavesConocidas, ...clavesDinamicas].forEach((claveStorage) => {
-            try {
-                const raw = JSON.parse(localStorage.getItem(claveStorage) || "[]");
-                if (!Array.isArray(raw)) return;
-                const vigentes = raw.filter(
-                    (entry) => (ahora - HistorialBorradosManager.obtenerTimestamp(entry)) < HistorialBorradosManager.TTL_24_HORAS_MS
-                );
-                if (vigentes.length !== raw.length) {
-                    localStorage.setItem(claveStorage, JSON.stringify(vigentes));
-                }
-            } catch {
-                // Ignorar entradas corruptas en storage
-            }
-        });
-    }
-
-    obtener() {
-        HistorialBorradosManager.limpiarTodosLosHistorialesVencidos();
-        try {
-            const lista = JSON.parse(localStorage.getItem(this.clave) || "[]");
-            return Array.isArray(lista) ? lista : [];
-        } catch {
-            return [];
-        }
-    }
-
-    guardarLista(lista) {
-        localStorage.setItem(this.clave, JSON.stringify(Array.isArray(lista) ? lista : []));
-    }
-
-    agregar({ tipo, detalle, usuario, rol, datos }) {
-        const vigentes = this.obtener();
-        const ahora = Date.now();
-        const nuevoItem = {
-            id: `${ahora}_${Math.random().toString(36).slice(2, 8)}`,
-            origen: this.origen,
-            tipo,
-            detalle,
-            usuario: usuario || "Usuario",
-            rol: rol || "usuario",
-            fecha: new Date(ahora).toLocaleString(),
-            creadoEn: ahora,
-            datos
-        };
-        vigentes.unshift(nuevoItem);
-        this.guardarLista(vigentes);
-        return nuevoItem;
-    }
-
-    eliminarPorId(id) {
-        const vigentes = this.obtener().filter((item) => String(item.id) !== String(id));
-        this.guardarLista(vigentes);
-        return vigentes;
-    }
+    localStorage.setItem(CLAVE_ULTIMA_LIMPIEZA_HISTORIAL, String(ahora));
 }
 
-window.HistorialBorradosManager = HistorialBorradosManager;
-HistorialBorradosManager.limpiarTodosLosHistorialesVencidos();
+// Ejecutar al cargar el DOM y revisar periódicamente mientras la página esté abierta
+document.addEventListener("DOMContentLoaded", () => {
+    purgarHistorialCada24Horas();
+    setInterval(purgarHistorialCada24Horas, 60 * 60 * 1000); // Revisa cada 1 hora
+});
+
+window.addEventListener("pageshow", purgarHistorialCada24Horas);
