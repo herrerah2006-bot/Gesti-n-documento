@@ -1532,7 +1532,7 @@ function normalizarArchivosDrive(rawFiles) {
   });
 }
 
-app.get('/api/drive/listar', exigirSesionEnBase, async (req, res) => {
+app.get('/api/drive/listar', async (req, res) => {
   const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO)
     .trim()
     .replace(/'/g, "\\'");
@@ -1560,7 +1560,7 @@ app.get('/api/drive/listar', exigirSesionEnBase, async (req, res) => {
   }
 });
 
-app.get('/api/drive/pdfs', exigirSesionEnBase, async (req, res) => {
+app.get('/api/drive/pdfs', async (req, res) => {
   const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO)
     .trim()
     .replace(/'/g, "\\'");
@@ -1592,7 +1592,7 @@ app.get('/api/drive/pdfs', exigirSesionEnBase, async (req, res) => {
   }
 });
 
-app.get('/api/drive/archivo/:id', exigirSesionEnBase, async (req, res) => {
+app.get('/api/drive/archivo/:id', async (req, res) => {
   const fileId = String(req.params?.id || '').trim();
 
   if (!fileId) {
