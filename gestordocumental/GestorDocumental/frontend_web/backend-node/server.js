@@ -19,9 +19,6 @@ const MAILJET_FROM_NAME = process.env.MAILJET_FROM_NAME || 'Centro de Gestión D
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
-const SESSION_SECRET = process.env.SESSION_SECRET || 'clave-sesion-temporal-cambiar-en-render';
-const COOKIE_SESION = 'gd_session';
-const ROLES_VALIDOS = ['administrador', 'usuario', 'lector'];
 
 const SOLICITUDES_PENDIENTES = new Map();
 
@@ -45,49 +42,6 @@ function conTimeout(promesa, ms, mensajeError = 'La operación tardó demasiado 
   return Promise.race([promesa, timeoutPromesa]).finally(() => clearTimeout(timer));
 }
 
-function firmarValor(payloadBase64) {
-  return crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(payloadBase64)
-    .digest('base64url');
-}
-
-function crearCookieSesion(datosSesion) {
-  const payloadBase64 = Buffer.from(JSON.stringify(datosSesion)).toString('base64url');
-  const firma = firmarValor(payloadBase64);
-  return `${payloadBase64}.${firma}`;
-}
-
-function leerCookieSesion(req) {
-  const rawCookie = String(req.headers?.cookie || '')
-    .split(';')
-    .map((p) => p.trim())
-    .find((p) => p.startsWith(`${COOKIE_SESION}=`));
-
-  if (!rawCookie) return null;
-
-  const valor = rawCookie.slice(`${COOKIE_SESION}=`.length);
-  const [payloadBase64, firma] = valor.split('.');
-  if (!payloadBase64 || !firma) return null;
-
-  const firmaEsperada = firmarValor(payloadBase64);
-  const a = Buffer.from(firma);
-  const b = Buffer.from(firmaEsperada);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(Buffer.from(payloadBase64, 'base64url').toString('utf8'));
-    if (!parsed || !parsed.exp || Date.now() > Number(parsed.exp)) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 app.use(
   cors({
     origin: [
@@ -97,7 +51,6 @@ app.use(
       'http://localhost:5500',
       'http://127.0.0.1:5500',
     ],
-    credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
@@ -108,6 +61,7 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 const usarSsl = process.env.DB_SSL === 'true' || Boolean(process.env.DB_HOST && process.env.DB_HOST.includes('aivencloud.com'));
 
+// Pool de conexiones a MySQL usando variables de entorno (compatible con local y Aiven)
 const pool = mysql.createPool({
   host: process.env.DB_HOST || 'mysql-3d88aef6-herrerah2006-afc9.j.aivencloud.com',
   port: Number(process.env.DB_PORT || 16809),
@@ -120,78 +74,6 @@ const pool = mysql.createPool({
   connectTimeout: 15000,
   ssl: usarSsl ? { rejectUnauthorized: false } : undefined,
 });
-
-async function consultarUsuarioActivoEnBase(sesion) {
-  if (!sesion || !sesion.usuario) return null;
-
-  const [rows] = await conTimeout(
-    pool.query(
-      'SELECT id, usuario_cedula, correo, rol, activo, debe_cambiar_clave FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
-      [String(sesion.usuario).trim()]
-    ),
-    10000,
-    'Timeout al verificar usuario en MySQL.'
-  );
-
-  if (!rows.length) return null;
-  const fila = rows[0];
-  const rolLimpio = String(fila.rol || '').trim().toLowerCase();
-
-  if (Number(fila.activo) !== 1 || !ROLES_VALIDOS.includes(rolLimpio)) {
-    return null;
-  }
-
-  return {
-    id: fila.id,
-    usuario: fila.usuario_cedula,
-    correo: fila.correo,
-    rol: rolLimpio,
-    activo: Number(fila.activo),
-    debeCambiarClave: Number(fila.debe_cambiar_clave) === 1,
-  };
-}
-
-function exigirSesionEnBase(rolesPermitidos = ROLES_VALIDOS) {
-  return async (req, res, next) => {
-    try {
-      const sesion = leerCookieSesion(req);
-      if (!sesion) {
-        return res.status(401).json({
-          autenticado: false,
-          status: 'error',
-          mensaje: 'Sesión no válida o expirada.',
-        });
-      }
-
-      const usuarioDb = await consultarUsuarioActivoEnBase(sesion);
-      if (!usuarioDb) {
-        return res.status(401).json({
-          autenticado: false,
-          status: 'error',
-          mensaje: 'Usuario inexistente, inactivo o sin rol válido en la base de datos.',
-        });
-      }
-
-      if (!rolesPermitidos.includes(usuarioDb.rol)) {
-        return res.status(403).json({
-          autenticado: true,
-          status: 'error',
-          mensaje: 'Rol sin permisos para este recurso.',
-        });
-      }
-
-      req.usuarioDb = usuarioDb;
-      return next();
-    } catch (err) {
-      console.error('❌ [AUTH BASE] Error verificando sesión en MySQL:', err.message);
-      return res.status(500).json({
-        autenticado: false,
-        status: 'error',
-        mensaje: 'Error al verificar usuario en la base de datos.',
-      });
-    }
-  };
-}
 
 function resolverCarpetaFrontend() {
   if (process.env.FRONTEND_DIR) {
@@ -328,6 +210,7 @@ function normalizarEntero(valor, porDefecto = 0) {
   return Number.isNaN(num) ? porDefecto : num;
 }
 
+// Soporta GOOGLE_CREDENTIALS_JSON (ideal para nube) o archivo service-account.json
 function crearClienteDrive() {
   const scopes = ['https://www.googleapis.com/auth/drive.readonly'];
 
@@ -352,72 +235,7 @@ function crearClienteDrive() {
   return google.drive({ version: 'v3', auth });
 }
 
-app.get('/api/auth/sesion', async (req, res) => {
-  try {
-    const sesion = leerCookieSesion(req);
-    if (!sesion) {
-      return res.status(401).json({
-        autenticado: false,
-        usuario: null,
-        rol: null,
-      });
-    }
-
-    const usuarioDb = await consultarUsuarioActivoEnBase(sesion);
-    if (!usuarioDb) {
-      return res.status(401).json({
-        autenticado: false,
-        usuario: null,
-        rol: null,
-      });
-    }
-
-    return res.status(200).json({
-      autenticado: true,
-      usuario: usuarioDb.usuario,
-      correo: usuarioDb.correo,
-      rol: usuarioDb.rol,
-      debeCambiarClave: usuarioDb.debeCambiarClave,
-    });
-  } catch (err) {
-    console.error('❌ [GET /api/auth/sesion] Error en MySQL:', err.message);
-    return res.status(500).json({
-      autenticado: false,
-      usuario: null,
-      rol: null,
-    });
-  }
-});
-
-app.post('/api/auth/logout', (req, res) => {
-  res.cookie(COOKIE_SESION, '', {
-    httpOnly: true,
-    sameSite: 'none',
-    secure: true,
-    path: '/',
-    maxAge: 0,
-  });
-  return res.status(200).json({ status: 'success', mensaje: 'Sesión cerrada.' });
-});
-
-app.post('/api/seguridad/alerta-cliente', (req, res) => {
-  const ip =
-    req.headers['x-forwarded-for']?.toString().split(',')[0].trim() ||
-    req.socket?.remoteAddress ||
-    'desconocida';
-  const body = req.body || {};
-
-  console.warn('🚨 [ALERTA SEGURIDAD CLIENTE]', {
-    ip,
-    clave: body.clave,
-    muestraValor: body.muestraValor,
-    ruta: body.ruta,
-    fecha: body.fecha || new Date().toISOString(),
-  });
-
-  return res.status(200).json({ status: 'ok' });
-});
-
+// Endpoint de salud para verificar conexión a MySQL en la nube
 app.get('/api/health', async (req, res) => {
   try {
     await conTimeout(pool.query('SELECT 1'), 8000, 'Timeout en consulta de salud a MySQL.');
@@ -437,8 +255,8 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-// 0. CRUD de usuarios desde MySQL para el panel de administración (solo administrador)
-app.get('/api/usuarios', exigirSesionEnBase(['administrador']), async (req, res) => {
+// 0. CRUD de usuarios desde MySQL para el panel de administración
+app.get('/api/usuarios', async (req, res) => {
   console.log('👥 [GET /api/usuarios] Consultando usuarios en MySQL...');
   try {
     const [rows] = await conTimeout(
@@ -459,19 +277,12 @@ app.get('/api/usuarios', exigirSesionEnBase(['administrador']), async (req, res)
   }
 });
 
-app.post('/api/usuarios', exigirSesionEnBase(['administrador']), async (req, res) => {
+app.post('/api/usuarios', async (req, res) => {
   const usuarioCedula = String(req.body?.usuario_cedula || req.body?.usuario || '').trim();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
   const contrasena = String(req.body?.contrasena || req.body?.clave || '').trim();
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
   const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
-
-  if (!ROLES_VALIDOS.includes(rol)) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'Rol inválido.',
-    });
-  }
 
   console.log(`➕ [POST /api/usuarios] Creando usuario -> "${usuarioCedula}", rol: "${rol}"`);
 
@@ -510,20 +321,13 @@ app.post('/api/usuarios', exigirSesionEnBase(['administrador']), async (req, res
   }
 });
 
-app.put('/api/usuarios/:id', exigirSesionEnBase(['administrador']), async (req, res) => {
+app.put('/api/usuarios/:id', async (req, res) => {
   const id = Number(req.params?.id);
   const usuarioCedula = String(req.body?.usuario_cedula || req.body?.usuario || '').trim();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
   const contrasena = String(req.body?.contrasena || req.body?.clave || '').trim();
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
   const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
-
-  if (!ROLES_VALIDOS.includes(rol)) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'Rol inválido.',
-    });
-  }
 
   console.log(`🔑 [ADMIN CAMBIO CLAVE / USUARIO] ID: ${id} | Usuario: "${usuarioCedula}" | Nueva contraseña: "${contrasena}" -> Enviando a MySQL...`);
 
@@ -572,7 +376,7 @@ app.put('/api/usuarios/:id', exigirSesionEnBase(['administrador']), async (req, 
   }
 });
 
-app.delete('/api/usuarios/:id', exigirSesionEnBase(['administrador']), async (req, res) => {
+app.delete('/api/usuarios/:id', async (req, res) => {
   const id = Number(req.params?.id);
   console.log(`🗑 [DELETE /api/usuarios/${id}] Eliminando usuario...`);
 
@@ -609,14 +413,14 @@ app.delete('/api/usuarios/:id', exigirSesionEnBase(['administrador']), async (re
   }
 });
 
-// 1. Registro / Solicitud de usuario
+// 1. Registro / Solicitud de usuario (valida correo y envía enlace de aprobación al administrador)
 app.post('/api/usuarios/registro', async (req, res) => {
   limpiarSolicitudesVencidas();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
   console.log(`📩 [REGISTRO] Solicitud recibida -> correo: "${correo}", rol: "${rol}"`);
 
-  if (!correo || !ROLES_VALIDOS.includes(rol)) {
+  if (!correo || !['administrador', 'usuario', 'lector'].includes(rol)) {
     console.log('⚠ [REGISTRO] Solicitud rechazada: datos inválidos.');
     return res.status(400).json({
       status: 'error',
@@ -743,7 +547,7 @@ app.get('/api/usuarios/solicitud', (req, res) => {
   });
 });
 
-// 3. Aprobar solicitud
+// 3. Aprobar solicitud: genera enlace de activación y envía credenciales al correo del solicitante
 app.post('/api/usuarios/aprobar', async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
@@ -959,8 +763,6 @@ async function manejarLogin(req, res) {
     }
 
     const userRow = rows[0];
-    const rolLimpio = String(userRow.rol || '').trim().toLowerCase();
-
     if (Number(userRow.activo) !== 1) {
       console.log(`⚠ [LOGIN] Usuario inactivo: ${userRow.usuario_cedula}`);
       return res.status(403).json({
@@ -971,38 +773,12 @@ async function manejarLogin(req, res) {
       });
     }
 
-    if (!ROLES_VALIDOS.includes(rolLimpio)) {
-      console.log(`⚠ [LOGIN] Usuario sin rol válido en MySQL: ${userRow.usuario_cedula} (rol: "${userRow.rol}")`);
-      return res.status(403).json({
-        status: 'error',
-        motivo: 'sin_rol',
-        rol: null,
-        mensaje: 'El usuario no tiene un rol válido asignado en la base de datos.',
-      });
-    }
-
-    const tokenSesion = crearCookieSesion({
-      usuario: userRow.usuario_cedula,
-      correo: userRow.correo,
-      rol: rolLimpio,
-      debeCambiarClave: Number(userRow.debe_cambiar_clave) === 1,
-      exp: Date.now() + 8 * 60 * 60 * 1000,
-    });
-
-    res.cookie(COOKIE_SESION, tokenSesion, {
-      httpOnly: true,
-      sameSite: 'none',
-      secure: true,
-      path: '/',
-      maxAge: 8 * 60 * 60 * 1000,
-    });
-
-    console.log(`✔ [LOGIN] Acceso concedido a "${userRow.usuario_cedula}" (rol: ${rolLimpio})`);
+    console.log(`✔ [LOGIN] Acceso concedido a "${userRow.usuario_cedula}" (rol: ${userRow.rol})`);
     return res.status(200).json({
       status: 'success',
       usuario: userRow.usuario_cedula,
       correo: userRow.correo,
-      rol: rolLimpio,
+      rol: userRow.rol,
       activo: Number(userRow.activo),
       debeCambiarClave: Number(userRow.debe_cambiar_clave) === 1,
     });
@@ -1020,8 +796,8 @@ app.post('/api/usuarios/login', manejarLogin);
 app.post('/api/login', manejarLogin);
 
 // 5. Cambiar contraseña
-app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase(ROLES_VALIDOS), async (req, res) => {
-  const usuario = String(req.body?.usuario || req.usuarioDb?.usuario || '').trim();
+app.post('/api/usuarios/cambiar-clave', async (req, res) => {
+  const usuario = String(req.body?.usuario || '').trim();
   const claveActual = String(req.body?.claveActual || '').trim();
   const nuevaClave = String(req.body?.nuevaClave || '').trim();
   console.log(`🔑 [CAMBIAR-CLAVE] Solicitud para usuario: "${usuario}"`);
@@ -1073,7 +849,7 @@ app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase(ROLES_VALIDOS), async
 });
 
 // 6. Documentos / Contratos indexados
-app.get('/api/clientes', exigirSesionEnBase(ROLES_VALIDOS), async (req, res) => {
+app.get('/api/clientes', async (req, res) => {
   console.log('📄 [GET /api/clientes] Consultando documentos en MySQL...');
   try {
     const [rows] = await conTimeout(
@@ -1114,9 +890,9 @@ app.get('/api/clientes', exigirSesionEnBase(ROLES_VALIDOS), async (req, res) => 
   }
 });
 
-app.post('/api/clientes', exigirSesionEnBase(['administrador', 'usuario']), async (req, res) => {
+app.post('/api/clientes', async (req, res) => {
   const body = req.body || {};
-  const usuarioIndexo = String(req.usuarioDb?.usuario || body.usuarioIndexo || body.usuario_indexo || '').trim();
+  const usuarioIndexo = String(body.usuarioIndexo || body.usuario_indexo || '').trim();
   console.log('📥 [POST /api/clientes] Metadata recibida:', {
     nroContrato: body.nroContrato,
     nombreCliente: body.nombreCliente,
@@ -1165,7 +941,7 @@ app.post('/api/clientes', exigirSesionEnBase(['administrador', 'usuario']), asyn
   }
 });
 
-app.put('/api/clientes/:id', exigirSesionEnBase(['administrador', 'usuario']), async (req, res) => {
+app.put('/api/clientes/:id', async (req, res) => {
   const id = Number(req.params?.id);
   const body = req.body || {};
   console.log(`✏ [PUT /api/clientes/${id}] Actualizando documento en MySQL...`);
@@ -1225,7 +1001,7 @@ app.put('/api/clientes/:id', exigirSesionEnBase(['administrador', 'usuario']), a
   }
 });
 
-app.delete('/api/clientes/:id', exigirSesionEnBase(['administrador']), async (req, res) => {
+app.delete('/api/clientes/:id', async (req, res) => {
   const id = Number(req.params?.id);
   console.log(`🗑 [DELETE /api/clientes/${id}] Eliminando documento de MySQL...`);
 
@@ -1306,7 +1082,7 @@ app.delete('/api/clientes/:id', exigirSesionEnBase(['administrador']), async (re
 });
 
 // 7. Control de tiempos
-app.get('/api/control-tiempos', exigirSesionEnBase(ROLES_VALIDOS), async (req, res) => {
+app.get('/api/control-tiempos', async (req, res) => {
   console.log('⏱ [GET /api/control-tiempos] Consultando control de tiempos...');
   try {
     const [rows] = await conTimeout(
@@ -1329,7 +1105,7 @@ app.get('/api/control-tiempos', exigirSesionEnBase(ROLES_VALIDOS), async (req, r
   }
 });
 
-app.post('/api/control-tiempos', exigirSesionEnBase(['administrador', 'usuario']), async (req, res) => {
+app.post('/api/control-tiempos', async (req, res) => {
   const body = req.body || {};
   console.log('⏱ [POST /api/control-tiempos] Corte recibido:', {
     fechaTurno: body.fechaTurno,
@@ -1377,7 +1153,7 @@ app.post('/api/control-tiempos', exigirSesionEnBase(['administrador', 'usuario']
   }
 });
 
-app.post('/api/control-tiempos/ajustar-folios', exigirSesionEnBase(['administrador', 'usuario']), async (req, res) => {
+app.post('/api/control-tiempos/ajustar-folios', async (req, res) => {
   const delta = normalizarEntero(req.body?.delta, 0);
   const fechaReferencia = String(req.body?.fecha || '').trim();
   console.log(`🔢 [POST /api/control-tiempos/ajustar-folios] delta: ${delta} | fecha: "${fechaReferencia}"`);
@@ -1436,7 +1212,7 @@ app.post('/api/control-tiempos/ajustar-folios', exigirSesionEnBase(['administrad
   }
 });
 
-app.delete('/api/control-tiempos/por-fecha', exigirSesionEnBase(['administrador']), async (req, res) => {
+app.delete('/api/control-tiempos/por-fecha', async (req, res) => {
   const fechaTurno = String(req.body?.fechaTurno || '').trim();
   console.log(`🗑 [DELETE /api/control-tiempos/por-fecha] fechaTurno: "${fechaTurno}"`);
 
@@ -1474,7 +1250,7 @@ app.delete('/api/control-tiempos/por-fecha', exigirSesionEnBase(['administrador'
   }
 });
 
-app.delete('/api/control-tiempos/:id', exigirSesionEnBase(['administrador']), async (req, res) => {
+app.delete('/api/control-tiempos/:id', async (req, res) => {
   const id = Number(req.params?.id);
   console.log(`🗑 [DELETE /api/control-tiempos/${id}] Eliminando corte de MySQL...`);
 
@@ -1558,7 +1334,7 @@ function normalizarArchivosDrive(rawFiles) {
   });
 }
 
-app.get('/api/drive/listar', exigirSesionEnBase(ROLES_VALIDOS), async (req, res) => {
+app.get('/api/drive/listar', async (req, res) => {
   const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO)
     .trim()
     .replace(/'/g, "\\'");
@@ -1586,7 +1362,7 @@ app.get('/api/drive/listar', exigirSesionEnBase(ROLES_VALIDOS), async (req, res)
   }
 });
 
-app.get('/api/drive/pdfs', exigirSesionEnBase(ROLES_VALIDOS), async (req, res) => {
+app.get('/api/drive/pdfs', async (req, res) => {
   const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO)
     .trim()
     .replace(/'/g, "\\'");
@@ -1618,7 +1394,7 @@ app.get('/api/drive/pdfs', exigirSesionEnBase(ROLES_VALIDOS), async (req, res) =
   }
 });
 
-app.get('/api/drive/archivo/:id', exigirSesionEnBase(ROLES_VALIDOS), async (req, res) => {
+app.get('/api/drive/archivo/:id', async (req, res) => {
   const fileId = String(req.params?.id || '').trim();
 
   if (!fileId) {
@@ -1674,6 +1450,7 @@ app.get('/api/drive/archivo/:id', exigirSesionEnBase(ROLES_VALIDOS), async (req,
   }
 });
 
+// Ruta raíz fallback
 app.get('/', (req, res) => {
   if (carpetaFrontend && fs.existsSync(path.join(carpetaFrontend, 'login.html'))) {
     return res.sendFile(path.join(carpetaFrontend, 'login.html'));
