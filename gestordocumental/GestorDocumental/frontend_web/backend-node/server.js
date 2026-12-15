@@ -19,8 +19,6 @@ const MAILJET_FROM_NAME = process.env.MAILJET_FROM_NAME || 'Centro de Gestión D
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
-const SESSION_SECRET = process.env.SESSION_SECRET || 'clave-sesion-temporal-cambiar-en-render';
-const COOKIE_SESION = 'gd_session';
 
 const SOLICITUDES_PENDIENTES = new Map();
 
@@ -44,49 +42,6 @@ function conTimeout(promesa, ms, mensajeError = 'La operación tardó demasiado 
   return Promise.race([promesa, timeoutPromesa]).finally(() => clearTimeout(timer));
 }
 
-function firmarValor(payloadBase64) {
-  return crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(payloadBase64)
-    .digest('base64url');
-}
-
-function crearCookieSesion(datosSesion) {
-  const payloadBase64 = Buffer.from(JSON.stringify(datosSesion)).toString('base64url');
-  const firma = firmarValor(payloadBase64);
-  return `${payloadBase64}.${firma}`;
-}
-
-function leerCookieSesion(req) {
-  const rawCookie = String(req.headers?.cookie || '')
-    .split(';')
-    .map((p) => p.trim())
-    .find((p) => p.startsWith(`${COOKIE_SESION}=`));
-
-  if (!rawCookie) return null;
-
-  const valor = rawCookie.slice(`${COOKIE_SESION}=`.length);
-  const [payloadBase64, firma] = valor.split('.');
-  if (!payloadBase64 || !firma) return null;
-
-  const firmaEsperada = firmarValor(payloadBase64);
-  const a = Buffer.from(firma);
-  const b = Buffer.from(firmaEsperada);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(Buffer.from(payloadBase64, 'base64url').toString('utf8'));
-    if (!parsed || !parsed.exp || Date.now() > Number(parsed.exp)) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 app.use(
   cors({
     origin: [
@@ -96,7 +51,6 @@ app.use(
       'http://localhost:5500',
       'http://127.0.0.1:5500',
     ],
-    credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
@@ -107,6 +61,7 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 const usarSsl = process.env.DB_SSL === 'true' || Boolean(process.env.DB_HOST && process.env.DB_HOST.includes('aivencloud.com'));
 
+// Pool de conexiones a MySQL usando variables de entorno (compatible con local y Aiven)
 const pool = mysql.createPool({
   host: process.env.DB_HOST || 'mysql-3d88aef6-herrerah2006-afc9.j.aivencloud.com',
   port: Number(process.env.DB_PORT || 16809),
@@ -255,6 +210,7 @@ function normalizarEntero(valor, porDefecto = 0) {
   return Number.isNaN(num) ? porDefecto : num;
 }
 
+// Soporta GOOGLE_CREDENTIALS_JSON (ideal para nube) o archivo service-account.json
 function crearClienteDrive() {
   const scopes = ['https://www.googleapis.com/auth/drive.readonly'];
 
@@ -279,54 +235,7 @@ function crearClienteDrive() {
   return google.drive({ version: 'v3', auth });
 }
 
-app.get('/api/auth/sesion', (req, res) => {
-  const sesion = leerCookieSesion(req);
-  if (!sesion) {
-    return res.status(401).json({
-      autenticado: false,
-      usuario: null,
-      rol: null,
-    });
-  }
-
-  return res.status(200).json({
-    autenticado: true,
-    usuario: sesion.usuario,
-    correo: sesion.correo,
-    rol: sesion.rol,
-    debeCambiarClave: Boolean(sesion.debeCambiarClave),
-  });
-});
-
-app.post('/api/auth/logout', (req, res) => {
-  res.cookie(COOKIE_SESION, '', {
-    httpOnly: true,
-    sameSite: 'none',
-    secure: true,
-    path: '/',
-    maxAge: 0,
-  });
-  return res.status(200).json({ status: 'success', mensaje: 'Sesión cerrada.' });
-});
-
-app.post('/api/seguridad/alerta-cliente', (req, res) => {
-  const ip =
-    req.headers['x-forwarded-for']?.toString().split(',')[0].trim() ||
-    req.socket?.remoteAddress ||
-    'desconocida';
-  const body = req.body || {};
-
-  console.warn('🚨 [ALERTA SEGURIDAD CLIENTE]', {
-    ip,
-    clave: body.clave,
-    muestraValor: body.muestraValor,
-    ruta: body.ruta,
-    fecha: body.fecha || new Date().toISOString(),
-  });
-
-  return res.status(200).json({ status: 'ok' });
-});
-
+// Endpoint de salud para verificar conexión a MySQL en la nube
 app.get('/api/health', async (req, res) => {
   try {
     await conTimeout(pool.query('SELECT 1'), 8000, 'Timeout en consulta de salud a MySQL.');
@@ -346,6 +255,7 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
+// 0. CRUD de usuarios desde MySQL para el panel de administración
 app.get('/api/usuarios', async (req, res) => {
   console.log('👥 [GET /api/usuarios] Consultando usuarios en MySQL...');
   try {
@@ -503,6 +413,7 @@ app.delete('/api/usuarios/:id', async (req, res) => {
   }
 });
 
+// 1. Registro / Solicitud de usuario (valida correo y envía enlace de aprobación al administrador)
 app.post('/api/usuarios/registro', async (req, res) => {
   limpiarSolicitudesVencidas();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
@@ -609,6 +520,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
   }
 });
 
+// 2. Consultar solicitud pendiente por token
 app.get('/api/usuarios/solicitud', (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.query?.token || '').trim();
@@ -635,6 +547,7 @@ app.get('/api/usuarios/solicitud', (req, res) => {
   });
 });
 
+// 3. Aprobar solicitud: genera enlace de activación y envía credenciales al correo del solicitante
 app.post('/api/usuarios/aprobar', async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
@@ -753,6 +666,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
   }
 });
 
+// 3b. Activar usuario en MySQL cuando se abre el enlace de activación
 app.post('/api/usuarios/activar', async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
@@ -814,6 +728,7 @@ app.post('/api/usuarios/activar', async (req, res) => {
   }
 });
 
+// 4. Login de usuario
 async function manejarLogin(req, res) {
   const usuarioIngresado = String(req.body?.usuario || '').trim();
   const contrasenaIngresada = String(req.body?.contrasena || '').trim();
@@ -858,22 +773,6 @@ async function manejarLogin(req, res) {
       });
     }
 
-    const tokenSesion = crearCookieSesion({
-      usuario: userRow.usuario_cedula,
-      correo: userRow.correo,
-      rol: userRow.rol,
-      debeCambiarClave: Number(userRow.debe_cambiar_clave) === 1,
-      exp: Date.now() + 8 * 60 * 60 * 1000,
-    });
-
-    res.cookie(COOKIE_SESION, tokenSesion, {
-      httpOnly: true,
-      sameSite: 'none',
-      secure: true,
-      path: '/',
-      maxAge: 8 * 60 * 60 * 1000,
-    });
-
     console.log(`✔ [LOGIN] Acceso concedido a "${userRow.usuario_cedula}" (rol: ${userRow.rol})`);
     return res.status(200).json({
       status: 'success',
@@ -896,6 +795,7 @@ async function manejarLogin(req, res) {
 app.post('/api/usuarios/login', manejarLogin);
 app.post('/api/login', manejarLogin);
 
+// 5. Cambiar contraseña
 app.post('/api/usuarios/cambiar-clave', async (req, res) => {
   const usuario = String(req.body?.usuario || '').trim();
   const claveActual = String(req.body?.claveActual || '').trim();
@@ -948,6 +848,7 @@ app.post('/api/usuarios/cambiar-clave', async (req, res) => {
   }
 });
 
+// 6. Documentos / Contratos indexados
 app.get('/api/clientes', async (req, res) => {
   console.log('📄 [GET /api/clientes] Consultando documentos en MySQL...');
   try {
@@ -1180,6 +1081,7 @@ app.delete('/api/clientes/:id', async (req, res) => {
   }
 });
 
+// 7. Control de tiempos
 app.get('/api/control-tiempos', async (req, res) => {
   console.log('⏱ [GET /api/control-tiempos] Consultando control de tiempos...');
   try {
@@ -1386,6 +1288,7 @@ app.delete('/api/control-tiempos/:id', async (req, res) => {
   }
 });
 
+// 8. Google Drive (carpetas y PDFs desde el servidor)
 async function listarTodosLosArchivosDrive(drive, q, fields) {
   const todos = [];
   let pageToken = undefined;
@@ -1547,6 +1450,7 @@ app.get('/api/drive/archivo/:id', async (req, res) => {
   }
 });
 
+// Ruta raíz fallback
 app.get('/', (req, res) => {
   if (carpetaFrontend && fs.existsSync(path.join(carpetaFrontend, 'login.html'))) {
     return res.sendFile(path.join(carpetaFrontend, 'login.html'));
