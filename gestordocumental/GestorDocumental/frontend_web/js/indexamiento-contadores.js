@@ -36,10 +36,12 @@ function registrarTicketSiFila(idUnicoFila, usuarioIndexo, archivo) {
     guardarMapaSiPorFila(mapa);
 }
 
-function resolverClaveCuartoParaActor(usuarioOrClave) {
+function resolverClaveCuartoParaActor(usuarioOrClave, cuartoOrCarpeta = "") {
     const st = window.IndexamientoStorage;
     const raw = String(usuarioOrClave || "").trim();
+    const cuarto = String(cuartoOrCarpeta || "").trim();
     const claveActual = st.obtenerClaveUsuarioActual();
+
     if (!raw) return claveActual;
 
     if (raw.includes("__")) {
@@ -48,6 +50,11 @@ function resolverClaveCuartoParaActor(usuarioOrClave) {
 
     const baseSanitizada = st.sanitizarClaveUsuario(raw);
     const baseActual = st.sanitizarClaveUsuario(st.obtenerUsuarioIndexadorActual());
+
+    if (cuarto && typeof st.claveCuarto === "function") {
+        return st.claveCuarto(baseSanitizada, cuarto);
+    }
+
     if (baseSanitizada && baseSanitizada === baseActual) {
         return claveActual;
     }
@@ -55,10 +62,10 @@ function resolverClaveCuartoParaActor(usuarioOrClave) {
     return st.claveBaseRol(baseSanitizada, st.obtenerRolActual());
 }
 
-function aplicarRestaDirectaSi(usuarioOrClave, cantidad = 1) {
+function aplicarRestaDirectaSi(usuarioOrClave, cantidad = 1, cuarto = "") {
     const st = window.IndexamientoStorage;
     const descuento = Math.max(1, parseInt(cantidad, 10) || 1);
-    const claveObjetivo = resolverClaveCuartoParaActor(usuarioOrClave);
+    const claveObjetivo = resolverClaveCuartoParaActor(usuarioOrClave, cuarto);
     const actualCuarto = Math.max(0, parseInt(st.obtenerContadorSiCuarto(claveObjetivo), 10) || 0);
     const nuevoValor = Math.max(0, actualCuarto - descuento);
     st.guardarContadorSiCuarto(nuevoValor, claveObjetivo);
@@ -210,7 +217,7 @@ function obtenerTotalReportesUsuarioActual(usuarioClave = window.IndexamientoSto
         if (qty <= 0) return false;
         const autorTicket = t?.usuarioIndexo || buscarUsuarioIndexadorEnRespaldos(t?.idUnicoFila, t?.archivo);
         if (!autorTicket) return false;
-        const claveTicket = resolverClaveCuartoParaActor(autorTicket);
+        const claveTicket = resolverClaveCuartoParaActor(autorTicket, t?.cuarto || "");
         return claveTicket === claveObjetivo || st.sanitizarClaveUsuario(autorTicket) === usuarioActualSanitizado;
     });
 
@@ -220,28 +227,111 @@ function obtenerTotalReportesUsuarioActual(usuarioClave = window.IndexamientoSto
 function renderizarContadorSiCuarto(usuarioClave = window.IndexamientoStorage.obtenerClaveUsuarioActual()) {
     const st = window.IndexamientoStorage;
     const claveObjetivo = resolverClaveCuartoParaActor(usuarioClave);
-    const totalReportes = obtenerTotalReportesUsuarioActual(claveObjetivo);
-    const valorCuarto = typeof totalReportes === "number"
-        ? st.guardarContadorSiCuarto(totalReportes, claveObjetivo)
-        : st.obtenerContadorSiCuarto(claveObjetivo);
+    const valorCuarto = st.obtenerContadorSiCuarto(claveObjetivo);
 
     if (claveObjetivo === st.obtenerClaveUsuarioActual()) {
         window.contadorSiActual = valorCuarto;
         const spanSi = document.getElementById("contadorSi");
         if (spanSi) {
-            spanSi.innerText = window.contadorSiActual;
+            spanSi.innerText = String(window.contadorSiActual);
         }
     }
+    return valorCuarto;
 }
 
-function decrementarContadorSiUsuario(usuarioOrClave = window.IndexamientoStorage.obtenerUsuarioIndexadorActual(), cantidad = 1) {
+function decrementarContadorSiUsuario(usuarioOrClave = window.IndexamientoStorage.obtenerUsuarioIndexadorActual(), cantidad = 1, cuarto = "") {
     const st = window.IndexamientoStorage;
-    const claveObjetivo = resolverClaveCuartoParaActor(usuarioOrClave);
+    const claveObjetivo = resolverClaveCuartoParaActor(usuarioOrClave, cuarto);
     const actualCuarto = st.obtenerContadorSiCuarto(claveObjetivo);
     const descuento = Math.max(1, parseInt(cantidad, 10) || 1);
     const nuevoValor = st.guardarContadorSiCuarto(Math.max(0, actualCuarto - descuento), claveObjetivo);
     renderizarContadorSiCuarto(claveObjetivo);
     return nuevoValor;
+}
+
+function incrementarContadorSi(usuarioClave = window.IndexamientoStorage.obtenerClaveUsuarioActual(), cantidad = 1, cuarto = "") {
+    const st = window.IndexamientoStorage;
+    const incremento = Math.max(1, parseInt(cantidad, 10) || 1);
+    const claveObjetivo = resolverClaveCuartoParaActor(usuarioClave, cuarto);
+    const actualCuarto = Math.max(0, parseInt(st.obtenerContadorSiCuarto(claveObjetivo), 10) || 0);
+    const nuevoValor = actualCuarto + incremento;
+
+    st.guardarContadorSiCuarto(nuevoValor, claveObjetivo);
+
+    if (claveObjetivo === st.obtenerClaveUsuarioActual()) {
+        window.contadorSiActual = nuevoValor;
+        const spanSi = document.getElementById("contadorSi");
+        if (spanSi) {
+            spanSi.innerText = String(nuevoValor);
+        }
+    }
+
+    return nuevoValor;
+}
+
+function aplicarRestauracionEnSi(registros = [], usuarioFallback = "", cuartoFallback = "", cantidadFallback = 1) {
+    const st = window.IndexamientoStorage;
+    const lista = Array.isArray(registros) ? registros : [];
+
+    if (lista.length === 0) {
+        const actor = usuarioFallback || st?.obtenerUsuarioIndexadorActual?.() || "";
+        if (actor) {
+            incrementarContadorSi(actor, Math.max(1, parseInt(cantidadFallback, 10) || 1), cuartoFallback);
+        }
+        return;
+    }
+
+    const mapa = leerMapaSiPorFila();
+    const sumaPorClave = new Map();
+
+    for (const reg of lista) {
+        const idFila = String(
+            reg?.idUnicoFila || reg?.id_unico_fila || reg?.id || ""
+        ).trim();
+        const archivo = reg?.archivo || reg?.nombreArchivo || "";
+        const autor =
+            reg?.usuarioIndexo ||
+            reg?.usuario_indexo ||
+            (idFila && mapa[idFila]?.usuarioIndexo) ||
+            buscarUsuarioIndexadorEnRespaldos(idFila, archivo) ||
+            usuarioFallback ||
+            "";
+        const cuarto = String(
+            reg?.cuarto ||
+            reg?.nroCuarto ||
+            reg?.nro_cuarto ||
+            reg?.sala ||
+            reg?.carpeta ||
+            (idFila && mapa[idFila]?.cuarto) ||
+            cuartoFallback ||
+            ""
+        ).trim();
+
+        if (idFila) {
+            mapa[idFila] = {
+                ...(mapa[idFila] || {}),
+                idUnicoFila: idFila,
+                usuarioIndexo: normalizarIdentificadorUsuario(autor),
+                cuarto,
+                archivo: archivo || mapa[idFila]?.archivo || "",
+                cuentaSi: 1,
+                restauradoEn: Date.now()
+            };
+        }
+
+        if (autor) {
+            const claveDestino = resolverClaveCuartoParaActor(autor, cuarto);
+            const actual = sumaPorClave.get(claveDestino) || { actor: autor, cuarto, cantidad: 0 };
+            actual.cantidad += 1;
+            sumaPorClave.set(claveDestino, actual);
+        }
+    }
+
+    guardarMapaSiPorFila(mapa);
+
+    for (const { actor, cuarto, cantidad } of sumaPorClave.values()) {
+        incrementarContadorSi(actor, cantidad, cuarto);
+    }
 }
 
 function procesarEventosBorradoReportes() {
@@ -260,11 +350,27 @@ function procesarEventosBorradoReportes() {
     for (let i = 0; i < eventos.length; i++) {
         const ev = eventos[i];
         if (!ev || ev.procesadoEnIndexamiento) continue;
+
+        if (ev.tipo === "restaurar_borrado") {
+            const autor = ev.usuarioIndexo || ev.usuario || "";
+            const cuarto = ev.cuarto || "";
+            const qty = Math.max(1, parseInt(ev.cantidad ?? 1, 10) || 1);
+            aplicarRestauracionEnSi(
+                ev.registro ? [ev.registro] : [],
+                autor,
+                cuarto,
+                qty
+            );
+            huboCambios = true;
+            continue;
+        }
+
         if (ev.tipo === "limpieza_total" || ev.limpiezaTotal) {
             limpiarTicketsSiPorLimpiezaTotal(ev.idsUnicosFila, ev.borradosPorUsuario);
             huboCambios = true;
             continue;
         }
+
         const idFila = ev.idUnicoFila || ev.filaId || ev.idRegistro || "";
         const archivo = ev.archivo || ev.nombreArchivo || "";
         // Priorizamos SIEMPRE a quien indexó el documento, no a quien borró
@@ -286,26 +392,6 @@ function procesarEventosBorradoReportes() {
     if (huboCambios) {
         renderizarContadorSiCuarto(st.obtenerClaveUsuarioActual());
     }
-}
-
-function incrementarContadorSi(usuarioClave = window.IndexamientoStorage.obtenerClaveUsuarioActual(), cantidad = 1) {
-    const st = window.IndexamientoStorage;
-    const incremento = Math.max(1, parseInt(cantidad, 10) || 1);
-    const claveObjetivo = resolverClaveCuartoParaActor(usuarioClave);
-    const actualCuarto = Math.max(0, parseInt(st.obtenerContadorSiCuarto(claveObjetivo), 10) || 0);
-    const nuevoValor = actualCuarto + incremento;
-
-    st.guardarContadorSiCuarto(nuevoValor, claveObjetivo);
-
-    if (claveObjetivo === st.obtenerClaveUsuarioActual()) {
-        window.contadorSiActual = nuevoValor;
-        const spanSi = document.getElementById("contadorSi");
-        if (spanSi) {
-            spanSi.innerText = String(nuevoValor);
-        }
-    }
-
-    return nuevoValor;
 }
 
 function obtenerSesionRol() {
@@ -391,45 +477,8 @@ function restaurarBorradoAccidental(idRegistro) {
         filasRegresadas.push(...item.datos);
     }
 
-    const st = window.IndexamientoStorage;
-    const mapa = leerMapaSiPorFila();
-    const sumaPorActor = new Map();
-
-    for (const fila of filasRegresadas) {
-        const idFila = String(
-            fila?.idUnicoFila || fila?.id_unico_fila || fila?.id || ""
-        ).trim();
-        const archivo = fila?.archivo || fila?.nombreArchivo || "";
-        const autor =
-            fila?.usuarioIndexo ||
-            fila?.usuario_indexo ||
-            (idFila && mapa[idFila]?.usuarioIndexo) ||
-            buscarUsuarioIndexadorEnRespaldos(idFila, archivo) ||
-            item.usuario ||
-            st?.obtenerUsuarioIndexadorActual?.() ||
-            "";
-
-        if (idFila) {
-            mapa[idFila] = {
-                ...(mapa[idFila] || {}),
-                idUnicoFila: idFila,
-                usuarioIndexo: normalizarIdentificadorUsuario(autor),
-                archivo: archivo || mapa[idFila]?.archivo || "",
-                cuentaSi: 1,
-                restauradoEn: Date.now()
-            };
-        }
-
-        const actorKey = autor || st?.obtenerClaveUsuarioActual?.() || "actual";
-        sumaPorActor.set(actorKey, (sumaPorActor.get(actorKey) || 0) + 1);
-    }
-
     if (filasRegresadas.length > 0) {
-        guardarMapaSiPorFila(mapa);
-
-        for (const [actorKey, cantidad] of sumaPorActor.entries()) {
-            incrementarContadorSi(actorKey, cantidad);
-        }
+        aplicarRestauracionEnSi(filasRegresadas, item.usuario || "", item.cuarto || "", filasRegresadas.length);
     }
 
     hist.splice(idx, 1);
@@ -448,37 +497,28 @@ function restaurarBorradoAccidental(idRegistro) {
     return true;
 }
 
+window.addEventListener("reportes:fila-restaurada", (e) => {
+    const det = e?.detail;
+    if (!det) return;
+    aplicarRestauracionEnSi(
+        det.registro ? [det.registro] : [],
+        det.usuarioIndexo || det.usuario || "",
+        det.cuarto || "",
+        det.cantidad || 1
+    );
+});
+
 window.addEventListener("reportes_restaurado", (e) => {
-    const suma = Math.max(0, parseInt(e.detail?.cantidad, 10) || 0);
-    if (suma <= 0) return;
-
-    const st = window.IndexamientoStorage;
-    const claveActual = st?.obtenerClaveUsuarioActual?.() || "";
     const registros = Array.isArray(e.detail?.registros) ? e.detail.registros : [];
+    const suma = Math.max(0, parseInt(e.detail?.cantidad, 10) || registros.length || 0);
+    if (suma <= 0 && registros.length === 0) return;
 
-    if (registros.length > 0) {
-        const mapa = leerMapaSiPorFila();
-        for (const reg of registros) {
-            const idFila = String(
-                reg?.idUnicoFila || reg?.id_unico_fila || reg?.id || ""
-            ).trim();
-            if (idFila) {
-                mapa[idFila] = {
-                    ...(mapa[idFila] || {}),
-                    idUnicoFila: idFila,
-                    usuarioIndexo: normalizarIdentificadorUsuario(
-                        reg?.usuarioIndexo || reg?.usuario_indexo || st?.obtenerUsuarioIndexadorActual?.() || ""
-                    ),
-                    archivo: reg?.archivo || mapa[idFila]?.archivo || "",
-                    cuentaSi: 1,
-                    restauradoEn: Date.now()
-                };
-            }
-        }
-        guardarMapaSiPorFila(mapa);
-    }
-
-    incrementarContadorSi(claveActual, suma);
+    aplicarRestauracionEnSi(
+        registros,
+        e.detail?.usuarioIndexo || e.detail?.usuario || "",
+        e.detail?.cuarto || "",
+        suma || 1
+    );
 });
 
 Object.assign(window, {
@@ -497,6 +537,7 @@ Object.assign(window, {
     decrementarContadorSiUsuario,
     procesarEventosBorradoReportes,
     incrementarContadorSi,
+    aplicarRestauracionEnSi,
     obtenerSesionRol,
     esAdminActual,
     registrarHistorialBorrado,

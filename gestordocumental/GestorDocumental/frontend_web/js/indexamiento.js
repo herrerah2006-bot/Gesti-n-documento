@@ -12,6 +12,118 @@ const CLAVE_SI_POR_FILA_LOCAL = window.CLAVE_SI_POR_FILA;
 const SELECTOR_CAMPOS_FORM = "#formIndexacion input, #formIndexacion textarea, input[id*='fecha'], input[id*='nro'], input[id*='nombre'], input[id*='observaciones'], input[id*='codigo'], input[id*='area']";
 const st = window.IndexamientoStorage;
 
+function normalizarClaveActorSi(actorRaw) {
+    const limpio = String(actorRaw || "").trim();
+    if (!limpio) return "";
+    if (typeof window.resolverClaveCuartoParaActor === "function") {
+        return String(window.resolverClaveCuartoParaActor(limpio) || limpio).trim();
+    }
+    return limpio;
+}
+
+function obtenerClaveUsuarioSiActual() {
+    if (st && typeof st.obtenerClaveUsuarioActual === "function") {
+        return String(st.obtenerClaveUsuarioActual() || "").trim();
+    }
+    return "";
+}
+
+function leerContadorSiPorClave(claveUsuario) {
+    if (!claveUsuario) return 0;
+    if (typeof window.obtenerContadorSiCuarto === "function") {
+        const val = Number(window.obtenerContadorSiCuarto(claveUsuario));
+        return Number.isFinite(val) ? Math.max(0, val) : 0;
+    }
+    try {
+        const raw = localStorage.getItem(`contador_si_cuarto_${claveUsuario}`);
+        const num = parseInt(raw ?? "0", 10);
+        return Number.isFinite(num) ? Math.max(0, num) : 0;
+    } catch (_) {
+        return 0;
+    }
+}
+
+function guardarContadorSiPorClave(claveUsuario, nuevoValor) {
+    if (!claveUsuario) return;
+    const seguro = Math.max(0, Number(nuevoValor) || 0);
+    if (typeof window.guardarContadorSiCuarto === "function") {
+        window.guardarContadorSiCuarto(claveUsuario, seguro);
+        return;
+    }
+    try {
+        localStorage.setItem(`contador_si_cuarto_${claveUsuario}`, String(seguro));
+    } catch (_) {}
+}
+
+function leerMapaSiFilasLocal() {
+    if (typeof window.leerMapaSiPorFila === "function") {
+        const mapa = window.leerMapaSiPorFila();
+        return mapa && typeof mapa === "object" ? mapa : {};
+    }
+    try {
+        const parsed = JSON.parse(localStorage.getItem(CLAVE_SI_POR_FILA_LOCAL) || "{}");
+        return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (_) {
+        return {};
+    }
+}
+
+function guardarMapaSiFilasLocal(mapa) {
+    if (typeof window.guardarMapaSiPorFila === "function") {
+        window.guardarMapaSiPorFila(mapa);
+        return;
+    }
+    try {
+        localStorage.setItem(CLAVE_SI_POR_FILA_LOCAL, JSON.stringify(mapa || {}));
+    } catch (_) {}
+}
+
+function aplicarRestaSiSoloAlDueno({ idFila = "", autorIndexador = "", cantidad = 1 }) {
+    const mapa = leerMapaSiFilasLocal();
+    const ticket = idFila && mapa[idFila] ? mapa[idFila] : null;
+
+    const autorEfectivo =
+        autorIndexador ||
+        ticket?.usuarioIndexo ||
+        ticket?.usuario_indexo ||
+        ticket?.usuarioClave ||
+        "";
+
+    const claveDueno = normalizarClaveActorSi(autorEfectivo);
+    const claveActual = normalizarClaveActorSi(obtenerClaveUsuarioSiActual());
+
+    if (!claveDueno || !claveActual || claveDueno !== claveActual) {
+        if (idFila && ticket) {
+            delete mapa[idFila];
+            guardarMapaSiFilasLocal(mapa);
+        }
+        return false;
+    }
+
+    if (idFila && !ticket) {
+        return false;
+    }
+
+    const qtySolicitada = Math.max(1, parseInt(cantidad ?? 1, 10) || 1);
+    const qtyDisponible = ticket && ticket.cantidad != null
+        ? Math.max(1, parseInt(ticket.cantidad, 10) || 1)
+        : qtySolicitada;
+    const descuento = Math.min(qtySolicitada, qtyDisponible);
+
+    const actualContador = leerContadorSiPorClave(claveDueno);
+    guardarContadorSiPorClave(claveDueno, actualContador - descuento);
+
+    if (idFila && ticket) {
+        delete mapa[idFila];
+        guardarMapaSiFilasLocal(mapa);
+    }
+
+    if (typeof window.renderizarContadorSiCuarto === "function") {
+        window.renderizarContadorSiCuarto(claveActual);
+    }
+    return true;
+}
+
 function siguienteTokenCarga() {
     tokenCargaVisor += 1;
     return tokenCargaVisor;
@@ -570,10 +682,12 @@ document.addEventListener("DOMContentLoaded", async () => {
         const idFila = detalle.idUnicoFila || detalle.filaId || detalle.idRegistro || "";
         const autorIndexador = detalle.usuarioIndexo || detalle.usuario_indexo || "";
         const qty = Math.max(1, parseInt(detalle.cantidad ?? 1, 10) || 1);
-        const archivo = detalle.archivo || "";
-        if (typeof window.consumirTicketSiPorFila === "function") {
-            window.consumirTicketSiPorFila(idFila, autorIndexador, qty, archivo);
-        }
+
+        aplicarRestaSiSoloAlDueno({
+            idFila,
+            autorIndexador,
+            cantidad: qty
+        });
     });
 
     window.addEventListener("reportes:limpieza-total", (e) => {

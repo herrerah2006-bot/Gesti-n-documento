@@ -19,6 +19,8 @@ const MAILJET_FROM_NAME = process.env.MAILJET_FROM_NAME || 'Centro de Gestión D
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
+const SESSION_SECRET = process.env.SESSION_SECRET || 'clave-sesion-temporal-cambiar-en-render';
+const COOKIE_SESION = 'gd_session';
 
 const SOLICITUDES_PENDIENTES = new Map();
 
@@ -42,6 +44,49 @@ function conTimeout(promesa, ms, mensajeError = 'La operación tardó demasiado 
   return Promise.race([promesa, timeoutPromesa]).finally(() => clearTimeout(timer));
 }
 
+function firmarValor(payloadBase64) {
+  return crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payloadBase64)
+    .digest('base64url');
+}
+
+function crearCookieSesion(datosSesion) {
+  const payloadBase64 = Buffer.from(JSON.stringify(datosSesion)).toString('base64url');
+  const firma = firmarValor(payloadBase64);
+  return `${payloadBase64}.${firma}`;
+}
+
+function leerCookieSesion(req) {
+  const rawCookie = String(req.headers?.cookie || '')
+    .split(';')
+    .map((p) => p.trim())
+    .find((p) => p.startsWith(`${COOKIE_SESION}=`));
+
+  if (!rawCookie) return null;
+
+  const valor = rawCookie.slice(`${COOKIE_SESION}=`.length);
+  const [payloadBase64, firma] = valor.split('.');
+  if (!payloadBase64 || !firma) return null;
+
+  const firmaEsperada = firmarValor(payloadBase64);
+  const a = Buffer.from(firma);
+  const b = Buffer.from(firmaEsperada);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadBase64, 'base64url').toString('utf8'));
+    if (!parsed || !parsed.exp || Date.now() > Number(parsed.exp)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 app.use(
   cors({
     origin: [
@@ -51,6 +96,7 @@ app.use(
       'http://localhost:5500',
       'http://127.0.0.1:5500',
     ],
+    credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
@@ -234,6 +280,55 @@ function crearClienteDrive() {
 
   return google.drive({ version: 'v3', auth });
 }
+
+// Sesión y alertas de seguridad del cliente
+app.get('/api/auth/sesion', (req, res) => {
+  const sesion = leerCookieSesion(req);
+  if (!sesion) {
+    return res.status(401).json({
+      autenticado: false,
+      usuario: null,
+      rol: null,
+    });
+  }
+
+  return res.status(200).json({
+    autenticado: true,
+    usuario: sesion.usuario,
+    correo: sesion.correo,
+    rol: sesion.rol,
+    debeCambiarClave: Boolean(sesion.debeCambiarClave),
+  });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  res.cookie(COOKIE_SESION, '', {
+    httpOnly: true,
+    sameSite: 'none',
+    secure: true,
+    path: '/',
+    maxAge: 0,
+  });
+  return res.status(200).json({ status: 'success', mensaje: 'Sesión cerrada.' });
+});
+
+app.post('/api/seguridad/alerta-cliente', (req, res) => {
+  const ip =
+    req.headers['x-forwarded-for']?.toString().split(',')[0].trim() ||
+    req.socket?.remoteAddress ||
+    'desconocida';
+  const body = req.body || {};
+
+  console.warn('🚨 [ALERTA SEGURIDAD CLIENTE]', {
+    ip,
+    clave: body.clave,
+    muestraValor: body.muestraValor,
+    ruta: body.ruta,
+    fecha: body.fecha || new Date().toISOString(),
+  });
+
+  return res.status(200).json({ status: 'ok' });
+});
 
 // Endpoint de salud para verificar conexión a MySQL en la nube
 app.get('/api/health', async (req, res) => {
@@ -772,6 +867,22 @@ async function manejarLogin(req, res) {
         mensaje: 'Usuario no activo.',
       });
     }
+
+    const tokenSesion = crearCookieSesion({
+      usuario: userRow.usuario_cedula,
+      correo: userRow.correo,
+      rol: userRow.rol,
+      debeCambiarClave: Number(userRow.debe_cambiar_clave) === 1,
+      exp: Date.now() + 8 * 60 * 60 * 1000,
+    });
+
+    res.cookie(COOKIE_SESION, tokenSesion, {
+      httpOnly: true,
+      sameSite: 'none',
+      secure: true,
+      path: '/',
+      maxAge: 8 * 60 * 60 * 1000,
+    });
 
     console.log(`✔ [LOGIN] Acceso concedido a "${userRow.usuario_cedula}" (rol: ${userRow.rol})`);
     return res.status(200).json({

@@ -266,6 +266,115 @@
     <script src="js/reportes-tablas.js"></script>
     <script src="js/historial-borrados.js"></script>
     <script src="js/vigilante-sistema.js"></script>
+    <script src="js/seguridad-central.js"></script>
+
+    <script>
+        const CLAVE_HISTORIAL_BORRADOS = "historial_borrados";
+        const CLAVE_ULTIMA_LIMPIEZA_HISTORIAL = "ultima_limpieza_historial_24h";
+        const INTERVALO_24H_MS = 24 * 60 * 60 * 1000;
+
+        function purgarHistorialCada24Horas() {
+            const ahora = Date.now();
+            let hist = [];
+
+            try {
+                hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL_BORRADOS) || "[]");
+                if (!Array.isArray(hist)) hist = [];
+            } catch {
+                hist = [];
+            }
+
+            const filtrados = hist.filter((item) => {
+                if (!item) return false;
+                const marcaTiempo = typeof item.id === "number" && item.id > 1000000000000
+                    ? item.id
+                    : Date.parse(item.fecha || "");
+                if (Number.isNaN(marcaTiempo)) return true;
+                return (ahora - marcaTiempo) < INTERVALO_24H_MS;
+            });
+
+            if (filtrados.length !== hist.length) {
+                localStorage.setItem(CLAVE_HISTORIAL_BORRADOS, JSON.stringify(filtrados));
+            }
+
+            localStorage.setItem(CLAVE_ULTIMA_LIMPIEZA_HISTORIAL, String(ahora));
+            return filtrados;
+        }
+
+        function obtenerHistorialBorrado() {
+            return purgarHistorialCada24Horas();
+        }
+
+        function guardarEnHistorialBorrado(registro) {
+            const hist = obtenerHistorialBorrado();
+            const ahora = Date.now();
+            const item = {
+                id: typeof registro?.id === "number" && registro.id > 1000000000000 ? registro.id : ahora,
+                fecha: registro?.fecha || new Date(ahora).toISOString(),
+                datos: registro?.datos ?? registro ?? {}
+            };
+            hist.unshift(item);
+            localStorage.setItem(CLAVE_HISTORIAL_BORRADOS, JSON.stringify(hist));
+            renderizarHistorialBorrado("listaHistorialReporte");
+        }
+
+        function renderizarHistorialBorrado(contenedorId = "listaHistorialReporte") {
+            const lista = obtenerHistorialBorrado();
+            const contenedor = document.getElementById(contenedorId);
+            if (!contenedor) return;
+
+            if (!lista.length) {
+                contenedor.innerHTML = '<p class="text-slate-500 text-center py-4">No hay registros borrados en las últimas 24 horas.</p>';
+                return;
+            }
+
+            contenedor.innerHTML = lista
+                .map((item) => {
+                    const texto = typeof item.datos === "string"
+                        ? item.datos
+                        : JSON.stringify(item.datos);
+                    return `<div class="p-2.5 rounded border border-slate-200 bg-slate-50 flex flex-col gap-1">
+                        <span class="text-[11px] font-semibold text-slate-600">${new Date(item.fecha).toLocaleString()}</span>
+                        <code class="text-[11px] text-slate-800 break-all">${texto}</code>
+                    </div>`;
+                })
+                .join("");
+        }
+
+        function abrirModalHistorialReporte() {
+            renderizarHistorialBorrado("listaHistorialReporte");
+            const modal = document.getElementById("modalHistorialReporte");
+            if (!modal) return;
+            modal.classList.remove("hidden");
+            modal.classList.add("flex");
+        }
+
+        function cerrarModalHistorialReporte() {
+            const modal = document.getElementById("modalHistorialReporte");
+            if (!modal) return;
+            modal.classList.add("hidden");
+            modal.classList.remove("flex");
+        }
+
+        document.addEventListener("DOMContentLoaded", () => {
+            renderizarHistorialBorrado("listaHistorialReporte");
+            setInterval(() => renderizarHistorialBorrado("listaHistorialReporte"), 60 * 60 * 1000);
+
+            const btnAbrir = document.getElementById("btnHistorialReporte");
+            const btnCerrar = document.getElementById("btnCerrarHistorialReporte");
+            const modal = document.getElementById("modalHistorialReporte");
+
+            if (btnAbrir) btnAbrir.addEventListener("click", abrirModalHistorialReporte);
+            if (btnCerrar) btnCerrar.addEventListener("click", cerrarModalHistorialReporte);
+            if (modal) {
+                modal.addEventListener("click", (e) => {
+                    if (e.target === modal) cerrarModalHistorialReporte();
+                });
+            }
+        });
+
+        window.addEventListener("pageshow", () => renderizarHistorialBorrado("listaHistorialReporte"));
+    </script>
 </body>
 
 </html>

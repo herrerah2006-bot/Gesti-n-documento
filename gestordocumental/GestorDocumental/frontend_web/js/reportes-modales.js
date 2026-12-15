@@ -10,10 +10,60 @@ window.ReportesModales = (() => {
         resolverUrlPdfDeRegistro
     } = window.ReportesRespaldos;
 
+    const CLAVE_EVENTOS_BORRADO = "eventos_borrado_reportes";
+
     let colaEdicion = [];
     let indiceColaEdicion = 0;
     let registroEnEdicion = null;
     let registroDetalleActual = null;
+
+    function extraerCuartoDeRegistro(reg) {
+        if (!reg || typeof reg !== "object") return "";
+        return String(
+            reg.cuarto ??
+            reg.nroCuarto ??
+            reg.nro_cuarto ??
+            reg.sala ??
+            reg.carpeta ??
+            ""
+        ).trim();
+    }
+
+    function registrarEventoRestauracionSi(reg, usuarioFallback = "") {
+        const origen = reg?.datos?.datos || reg?.datos || reg || {};
+        const usuario = String(
+            origen.usuarioIndexo ||
+            origen.usuario_indexo ||
+            reg?.usuarioIndexo ||
+            reg?.usuario ||
+            usuarioFallback ||
+            ""
+        ).trim();
+        const cuarto = extraerCuartoDeRegistro(origen) || extraerCuartoDeRegistro(reg);
+        const idFila = extraerIdUnicoFila(origen) || String(origen.id || "").trim();
+
+        const detalle = {
+            id: `ev_restaurar_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            tipo: "restaurar_borrado",
+            idUnicoFila: idFila,
+            usuario,
+            usuarioIndexo: usuario,
+            cuarto,
+            cantidad: 1,
+            procesadoEnIndexamiento: false,
+            fecha: Date.now()
+        };
+
+        try {
+            const actuales = JSON.parse(localStorage.getItem(CLAVE_EVENTOS_BORRADO) || "[]");
+            const lista = Array.isArray(actuales) ? actuales : [];
+            lista.push(detalle);
+            localStorage.setItem(CLAVE_EVENTOS_BORRADO, JSON.stringify(lista));
+        } catch (_) {}
+
+        window.dispatchEvent(new CustomEvent("reportes:fila-restaurada", { detail: detalle }));
+        return detalle;
+    }
 
     async function refrescarPdfEstrictoEnEdicion(reg, btnRefrescar = null) {
         const visorPdf = document.getElementById("visorPdfEdicion");
@@ -374,6 +424,10 @@ window.ReportesModales = (() => {
                     console.error("Error al restaurar registro en MySQL:", err);
                     alert(`⚠ No se pudo restaurar en MySQL: ${err.message}`);
                     return;
+                }
+
+                for (const reg of registros) {
+                    registrarEventoRestauracionSi(reg, entrada.usuario || "");
                 }
 
                 window.dispatchEvent(new CustomEvent("reportes_restaurado", {

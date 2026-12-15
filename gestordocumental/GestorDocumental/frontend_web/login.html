@@ -20,9 +20,11 @@
     <div class="luz-mouse" id="luzMouse"></div>
 
     <!-- Splash del logo interactivo antes del login o registro -->
-    <section id="splashLogoOverlay" class="splash-logo-overlay gd-flex-col-centro" aria-label="Bienvenida con logo interactivo">
+    <section id="splashLogoOverlay" class="splash-logo-overlay gd-flex-col-centro"
+        aria-label="Bienvenida con logo interactivo">
         <div class="splash-logo-box space-y-4">
-            <div id="logoEscenario" class="logo-escenario gd-flex-col-centro" title="Toca o pasa el cursor sobre el logo">
+            <div id="logoEscenario" class="logo-escenario gd-flex-col-centro"
+                title="Toca o pasa el cursor sobre el logo">
                 <div class="logo-halo-brillo"></div>
                 <div class="logo-anillo-giratorio"></div>
                 <div id="logoInteractivo" class="logo-interactivo-item gd-flex-col-centro">
@@ -98,7 +100,8 @@
             <form id="formRegistro" class="space-y-3 text-xs">
                 <div>
                     <label for="regCorreo" class="block font-medium text-gray-700 mb-1">Correo electrónico real:</label>
-                    <input type="email" id="regCorreo" required placeholder="Ej. nombre@empresa.com" autocomplete="email"
+                    <input type="email" id="regCorreo" required placeholder="Ej. nombre@empresa.com"
+                        autocomplete="email"
                         class="w-full px-3 py-1.5 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 </div>
 
@@ -144,13 +147,15 @@
 
             <form id="formAprobar" class="space-y-3 text-xs">
                 <div>
-                    <label for="aprUsuario" class="block font-medium text-gray-700 mb-1">Nombre de usuario (heredado del correo):</label>
+                    <label for="aprUsuario" class="block font-medium text-gray-700 mb-1">Nombre de usuario (heredado del
+                        correo):</label>
                     <input type="text" id="aprUsuario" placeholder="Automático desde el correo"
                         class="w-full px-3 py-1.5 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 </div>
 
                 <div>
-                    <label for="aprContrasena" class="block font-medium text-gray-700 mb-1">Contraseña del sistema (generada
+                    <label for="aprContrasena" class="block font-medium text-gray-700 mb-1">Contraseña del sistema
+                        (generada
                         automáticamente):</label>
                     <input type="text" id="aprContrasena" readonly
                         class="w-full px-3 py-1.5 border border-gray-200 rounded bg-gray-100 text-slate-700 font-mono select-all cursor-default">
@@ -170,9 +175,18 @@
         </div>
     </div>
 
+    <script src="js/segurida-central.js"></script>
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            if (window.seguridadCentral && typeof window.seguridadCentral.iniciar === "function") {
+                window.seguridadCentral.iniciar();
+            }
+        });
+    </script>
     <script src="js/clase-madre.js"></script>
     <script src="js/login.js"></script>
     <script src="js/vigilante-sistema.js"></script>
+
 </body>
 
 </html>

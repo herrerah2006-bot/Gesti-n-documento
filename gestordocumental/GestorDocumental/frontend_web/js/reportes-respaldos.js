@@ -174,18 +174,34 @@ window.ReportesRespaldos = (() => {
     }
 
     function guardarHistorial(tipo, detalle, datos, usuario, rol) {
+        const ahora = Date.now();
         const hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL) || "[]");
         hist.unshift({
-            id: Date.now() + Math.random(),
+            id: ahora + Math.random(),
             origen: "reporte_diario",
             tipo,
             detalle,
             usuario,
             rol,
-            fecha: new Date().toLocaleString(),
+            fecha: new Date(ahora).toLocaleString(),
+            timestamp: ahora,
             datos
         });
         localStorage.setItem(CLAVE_HISTORIAL, JSON.stringify(hist));
+
+        if (typeof window.guardarEnHistorialBorrado === "function") {
+            window.guardarEnHistorialBorrado({
+                id: ahora + Math.random(),
+                fecha: new Date(ahora).toISOString(),
+                datos: {
+                    tipo,
+                    detalle,
+                    usuario,
+                    rol,
+                    datos
+                }
+            });
+        }
     }
 
     function emitirEventoBorradoFila(item, nombreMostrar) {

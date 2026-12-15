@@ -63,6 +63,34 @@ document.addEventListener("DOMContentLoaded", async () => {
     let registrosMysql = [];
     const idsSeleccionados = new Set();
 
+    function registrarBorrado24h(registro, tipo = "fila") {
+        if (typeof window.guardarEnHistorialBorrado === "function") {
+            const ahora = Date.now();
+            window.guardarEnHistorialBorrado({
+                id: ahora + Math.random(),
+                fecha: new Date(ahora).toISOString(),
+                datos: {
+                    tipo,
+                    usuario: nombreMostrar,
+                    rol,
+                    registro
+                }
+            });
+        }
+        if (typeof window.renderizarHistorialBorrado === "function") {
+            window.renderizarHistorialBorrado("listaHistorialReporte");
+        }
+    }
+
+    function refrescarHistorial24h() {
+        if (typeof window.purgarHistorialCada24Horas === "function") {
+            window.purgarHistorialCada24Horas();
+        }
+        if (typeof window.renderizarHistorialBorrado === "function") {
+            window.renderizarHistorialBorrado("listaHistorialReporte");
+        }
+    }
+
     function notificarCambioAControlTiempos(listaActual = registrosMysql) {
         try {
             localStorage.setItem("contratos_indexados", JSON.stringify(Array.isArray(listaActual) ? listaActual : []));
@@ -284,6 +312,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             idsSeleccionados.delete(claveFila);
             emitirEventoBorradoFila(item, nombreMostrar);
             guardarHistorial("fila", `Reporte fila ${folioStr || ""} (${clienteStr || ""})`, item, nombreMostrar, rol);
+            registrarBorrado24h(item, "fila");
             await cargarRegistrosDesdeMysql();
             notificarCambioAControlTiempos(registrosMysql);
             alert("✔ Fila eliminada de MySQL y registrada en el historial.");
@@ -469,6 +498,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             if (borradosExitosos.length > 0) {
                 emitirEventoLimpiezaTotal(borradosExitosos, nombreMostrar);
                 guardarHistorial("tabla", `Limpieza parcial de registros indexados (${borradosExitosos.length} de ${snapshot.length} contratos)`, borradosExitosos, nombreMostrar, rol);
+                registrarBorrado24h(borradosExitosos, "limpieza_parcial");
             }
             alert("⚠ Ocurrió un error al eliminar todos los registros en MySQL.");
             idsSeleccionados.clear();
@@ -479,6 +509,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
         emitirEventoLimpiezaTotal(borradosExitosos, nombreMostrar);
         guardarHistorial("tabla", `Limpieza total de registros indexados (${borradosExitosos.length} contratos)`, borradosExitosos, nombreMostrar, rol);
+        registrarBorrado24h(borradosExitosos, "limpieza_total");
         idsSeleccionados.clear();
         await cargarRegistrosDesdeMysql();
         notificarCambioAControlTiempos(registrosMysql);
@@ -487,6 +518,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const correrLimpiezaSegura = () => {
         window.LimpiezaBasuraSegura?.ejecutar(() => registrosMysql);
+        refrescarHistorial24h();
     };
 
     const sincronizarVista = async () => {
