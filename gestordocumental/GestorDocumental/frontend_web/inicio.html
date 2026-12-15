@@ -15,6 +15,7 @@
     <link rel="stylesheet" href="css/estilos.css">
     <link rel="stylesheet" href="css/buttons.css">
     <link rel="stylesheet" href="css/admin-usuarios.css">
+    <link rel="stylesheet" href="css/inicio.css">
 </head>
 
 <body class="bg-slate-100 h-screen flex flex-col overflow-hidden text-xs">
@@ -101,8 +102,8 @@
             </div>
 
             <div id="contenedorLienzoVisor"
-                class="flex-1 bg-slate-200 border border-t-0 border-slate-300 rounded-b flex items-center justify-center p-4 overflow-auto gd-scroll-suave">
-                <div class="bg-white shadow-xl border border-gray-300 p-6 max-w-xl w-full text-center rounded">
+                class="relative flex-1 bg-slate-200 border border-t-0 border-slate-300 rounded-b flex items-center justify-center p-4 overflow-auto gd-scroll-suave">
+                <div id="estadoVacioVisor" class="bg-white shadow-xl border border-gray-300 p-6 max-w-xl w-full text-center rounded">
                     <div class="border-2 border-dashed border-indigo-300 p-12 rounded bg-indigo-50/50">
                         <p class="text-indigo-900 font-bold mb-1">Sin documento seleccionado</p>
                         <p class="text-xs text-gray-500">Importe o seleccione un documento escaneado de la cola.</p>
@@ -180,6 +181,19 @@
 
     </div>
 
+    <!-- Barra de carga centrada fija al salir de la ventana de selección -->
+    <div id="overlayCargaDocumento"
+        style="display: none; position: fixed; inset: 0; z-index: 999999; background: rgba(15, 23, 42, 0.55); align-items: center; justify-content: center; padding: 16px;">
+        <div class="bg-white border border-slate-300 shadow-2xl rounded-lg px-6 py-5 w-full max-w-md text-center space-y-3">
+            <div class="text-xs font-bold text-slate-800">Cargando documentos...</div>
+            <div id="subtextoCargaDocumento" class="text-[11px] text-slate-500 truncate">0 de 0 documentos</div>
+            <div class="w-full h-3 bg-slate-200 rounded-full overflow-hidden border border-slate-300">
+                <div id="barraCargaCentralDoc" class="h-full w-0 bg-blue-600 transition-all duration-75"></div>
+            </div>
+            <div id="porcentajeCargaCentralDoc" class="text-sm font-bold text-blue-700 tabular-nums">0%</div>
+        </div>
+    </div>
+
     <!-- Modal Cambiar Contraseña (Dentro de la aplicación) -->
     <div id="modalCambioClaveApp" class="fixed inset-0 bg-black/60 hidden items-center justify-center z-50 px-4">
         <div class="bg-white p-6 rounded-lg shadow-xl w-full max-w-sm border border-gray-200 text-xs">
@@ -244,10 +258,219 @@
 
     <script src="js/nav.js"></script>
     <script src="js/indexamiento-storage.js"></script>
+    <script src="js/indexamiento-contadores.js"></script>
+    <script src="js/cola-envios.js"></script>
     <script src="js/admin-usuarios.js"></script>
     <script src="js/drive-import.js"></script>
     <script src="js/indexamiento.js"></script>
     <script src="./js/ai-extractor.js"></script>
+    <script src="js/vigilante-sistema.js"></script>
+
+    <script>
+        (function () {
+            let totalEsperado = 0;
+            let cargadosActuales = 0;
+            let baseColaInicial = 0;
+            let pendienteAlSalir = false;
+            let modalObservado = null;
+            let obsModal = null;
+            let obsCola = null;
+
+            function mostrarOverlay() {
+                const overlay = document.getElementById("overlayCargaDocumento");
+                if (!overlay) return;
+                if (overlay.parentElement !== document.body) {
+                    document.body.appendChild(overlay);
+                }
+                overlay.classList.remove("hidden");
+                overlay.style.setProperty("display", "flex", "important");
+                overlay.style.setProperty("position", "fixed", "important");
+                overlay.style.setProperty("inset", "0", "important");
+                overlay.style.setProperty("z-index", "999999", "important");
+                overlay.style.setProperty("visibility", "visible", "important");
+                overlay.style.setProperty("opacity", "1", "important");
+            }
+
+            function ocultarOverlay() {
+                const overlay = document.getElementById("overlayCargaDocumento");
+                const barra = document.getElementById("barraCargaCentralDoc");
+                const txtPct = document.getElementById("porcentajeCargaCentralDoc");
+                if (overlay) {
+                    overlay.classList.add("hidden");
+                    overlay.style.setProperty("display", "none", "important");
+                }
+                if (barra) barra.style.width = "0%";
+                if (txtPct) txtPct.textContent = "0%";
+            }
+
+            function actualizarBarraReal(pct, detalle = "") {
+                mostrarOverlay();
+                const barra = document.getElementById("barraCargaCentralDoc");
+                const txtPct = document.getElementById("porcentajeCargaCentralDoc");
+                const txtSub = document.getElementById("subtextoCargaDocumento");
+                const valor = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+
+                if (barra) barra.style.width = `${valor}%`;
+                if (txtPct) txtPct.textContent = `${valor}%`;
+                if (txtSub && detalle) txtSub.textContent = detalle;
+
+                if (valor >= 100) {
+                    pendienteAlSalir = false;
+                    totalEsperado = 0;
+                    cargadosActuales = 0;
+                    requestAnimationFrame(() => {
+                        ocultarOverlay();
+                    });
+                }
+            }
+
+            function reportarDocumentoCargado(nombre = "") {
+                if (!pendienteAlSalir) return;
+                if (totalEsperado <= 0) {
+                    const cola = Array.isArray(window.listaDeArchivos) ? window.listaDeArchivos.length : 0;
+                    totalEsperado = Math.max(1, cola - baseColaInicial);
+                }
+                cargadosActuales = Math.min(totalEsperado, cargadosActuales + 1);
+                const pct = (cargadosActuales / totalEsperado) * 100;
+                const etiqueta = nombre
+                    ? `${cargadosActuales} de ${totalEsperado}: ${nombre}`
+                    : `${cargadosActuales} de ${totalEsperado} documentos`;
+                actualizarBarraReal(pct, etiqueta);
+            }
+
+            function sincronizarProgresoPorCola() {
+                if (!pendienteAlSalir || totalEsperado <= 0) return;
+                const colaActual = Array.isArray(window.listaDeArchivos) ? window.listaDeArchivos.length : 0;
+                const nuevos = Math.max(0, colaActual - baseColaInicial);
+                if (nuevos > cargadosActuales) {
+                    cargadosActuales = Math.min(totalEsperado, nuevos);
+                    const pct = (cargadosActuales / totalEsperado) * 100;
+                    actualizarBarraReal(pct, `${cargadosActuales} de ${totalEsperado} documentos`);
+                }
+            }
+
+            function esElementoVisible(el) {
+                if (!el) return false;
+                const st = getComputedStyle(el);
+                if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
+                return el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
+            }
+
+            function activarBarraAlSalirDeVentana() {
+                if (!pendienteAlSalir) return;
+                const total = Math.max(1, totalEsperado);
+                const pctInicial = cargadosActuales > 0 ? (cargadosActuales / total) * 100 : 0;
+                actualizarBarraReal(pctInicial, `${cargadosActuales} de ${total} documentos`);
+                sincronizarProgresoPorCola();
+            }
+
+            function vigilarCierreDeModal(modal) {
+                if (obsModal) {
+                    obsModal.disconnect();
+                    obsModal = null;
+                }
+                if (!modal) {
+                    activarBarraAlSalirDeVentana();
+                    return;
+                }
+                modalObservado = modal;
+                obsModal = new MutationObserver(() => {
+                    if (!document.body.contains(modalObservado) || !esElementoVisible(modalObservado)) {
+                        obsModal.disconnect();
+                        obsModal = null;
+                        modalObservado = null;
+                        activarBarraAlSalirDeVentana();
+                    }
+                });
+                obsModal.observe(document.body, {
+                    attributes: true,
+                    attributeFilter: ["class", "style", "hidden"],
+                    childList: true,
+                    subtree: true
+                });
+            }
+
+            function esBotonImportarSeleccionados(el) {
+                if (!el || typeof el.closest !== "function") return null;
+                const btn = el.closest("button, [role='button'], span, a");
+                if (!btn) return null;
+                return (btn.textContent || "").trim().toLowerCase().includes("importar seleccionados") ? btn : null;
+            }
+
+            document.addEventListener("click", (e) => {
+                const btn = esBotonImportarSeleccionados(e.target);
+                if (!btn) return;
+                const modal = btn.closest("[role='dialog'], .fixed, .modal") || null;
+                const marcados = modal ? modal.querySelectorAll("input[type='checkbox']:checked").length : 0;
+                baseColaInicial = Array.isArray(window.listaDeArchivos) ? window.listaDeArchivos.length : 0;
+                totalEsperado = marcados > 0 ? marcados : 1;
+                cargadosActuales = 0;
+                pendienteAlSalir = true;
+
+                vigilarCierreDeModal(modal);
+                if (!esElementoVisible(modal)) {
+                    activarBarraAlSalirDeVentana();
+                }
+            }, true);
+
+            window.addEventListener("drive:documentos-importados", (e) => {
+                const detalle = e && e.detail ? (e.detail.documentos || e.detail.files || e.detail) : null;
+                const lista = Array.isArray(detalle) ? detalle : (detalle ? [detalle] : []);
+                if (lista.length > 0) {
+                    totalEsperado = lista.length;
+                }
+                if (!pendienteAlSalir) {
+                    baseColaInicial = Array.isArray(window.listaDeArchivos) ? window.listaDeArchivos.length : 0;
+                    cargadosActuales = 0;
+                    pendienteAlSalir = true;
+                }
+                const primer = lista[0];
+                const nombre = primer ? String(primer.nombre || primer.name || primer.title || "").trim() : "";
+                reportarDocumentoCargado(nombre);
+            }, true);
+
+            window.addEventListener("documento_cargado_visor", (e) => {
+                const nombre = e && e.detail && e.detail.nombre ? String(e.detail.nombre).trim() : "";
+                if (!pendienteAlSalir) return;
+                reportarDocumentoCargado(nombre);
+            }, true);
+
+            const contCola = document.getElementById("listaDocumentos");
+            if (contCola) {
+                obsCola = new MutationObserver(() => {
+                    sincronizarProgresoPorCola();
+                });
+                obsCola.observe(contCola, { childList: true, subtree: true });
+            }
+
+            window.setProgresoCargaDocumento = function (pct, detalle = "") {
+                if (!pendienteAlSalir && Number(pct) > 0 && Number(pct) < 100) {
+                    pendienteAlSalir = true;
+                }
+                if (pendienteAlSalir) {
+                    actualizarBarraReal(pct, detalle);
+                }
+            };
+
+            window.iniciarCargaDocumento = function (nombreArchivo = "", totalDocs = 1) {
+                baseColaInicial = Array.isArray(window.listaDeArchivos) ? window.listaDeArchivos.length : 0;
+                totalEsperado = Math.max(1, Number(totalDocs) || 1);
+                cargadosActuales = 0;
+                pendienteAlSalir = true;
+                actualizarBarraReal(0, nombreArchivo ? `0 de ${totalEsperado}: ${nombreArchivo}` : `0 de ${totalEsperado} documentos`);
+            };
+
+            window.terminarCargaDocumento = function (nombreArchivo = "") {
+                if (!pendienteAlSalir) return;
+                cargadosActuales = Math.max(1, totalEsperado);
+                actualizarBarraReal(100, nombreArchivo ? `Listo: ${nombreArchivo}` : "100% completado");
+            };
+
+            window.forzarVisibleOverlayCarga = function () {
+                if (pendienteAlSalir) mostrarOverlay();
+            };
+        })();
+    </script>
 
     <script>
         document.getElementById("btnImportar")?.addEventListener("click", (e) => {
@@ -258,7 +481,7 @@
         });
 
         document.addEventListener("DOMContentLoaded", () => {
-            new AIExtractorButton('.metadata-header');
+            try { new AIExtractorButton('.metadata-header'); } catch { }
 
             let sesion = null;
             try { sesion = JSON.parse(localStorage.getItem("sesion_usuario")); } catch { }
@@ -311,12 +534,7 @@
 
                 const formIdx = document.getElementById("formIndexacion");
                 if (formIdx) {
-                    const fechaProcesoEl = document.getElementById("fechaProceso");
-                    const fechaProcesoValor = fechaProcesoEl ? fechaProcesoEl.value : "";
                     formIdx.reset();
-                    if (fechaProcesoEl && fechaProcesoValor) {
-                        fechaProcesoEl.value = fechaProcesoValor;
-                    }
                 }
 
                 const listaDocs = document.getElementById("listaDocumentos");
@@ -328,7 +546,7 @@
                 const lienzo = document.getElementById("contenedorLienzoVisor");
                 if (lienzo) {
                     lienzo.innerHTML = `
-                        <div class="bg-white shadow-2xl border border-gray-400 p-8 max-w-xl w-full text-center rounded">
+                        <div id="estadoVacioVisor" class="bg-white shadow-2xl border border-gray-400 p-8 max-w-xl w-full text-center rounded">
                             <div class="border-2 border-dashed border-indigo-300 p-16 rounded bg-indigo-50/50">
                                 <p class="text-indigo-900 font-bold mb-1">Sin documento seleccionado</p>
                                 <p class="text-xs text-gray-500">Importe o seleccione un documento escaneado de la lista izquierda.</p>
@@ -658,6 +876,26 @@
         });
     </script>
     <script src="js/historial-borrados.js"></script>
+
+    <script>
+        (function () {
+            function pintarHoyEnFechaProceso() {
+                const el = document.getElementById("fechaProceso");
+                if (!el) return;
+                const hoy = new Date();
+                const y = hoy.getFullYear();
+                const m = String(hoy.getMonth() + 1).padStart(2, "0");
+                const d = String(hoy.getDate()).padStart(2, "0");
+                const valor = el.type === "date" ? `${y}-${m}-${d}` : `${d}/${m}/${y}`;
+                if (el.value !== valor) el.value = valor;
+            }
+
+            pintarHoyEnFechaProceso();
+            document.addEventListener("DOMContentLoaded", pintarHoyEnFechaProceso);
+            window.addEventListener("load", pintarHoyEnFechaProceso);
+            setInterval(pintarHoyEnFechaProceso, 1000);
+        })();
+    </script>
 </body>
 
 </html>

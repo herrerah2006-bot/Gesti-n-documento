@@ -375,6 +375,14 @@ window.ReportesModales = (() => {
                     alert(`⚠ No se pudo restaurar en MySQL: ${err.message}`);
                     return;
                 }
+
+                window.dispatchEvent(new CustomEvent("reportes_restaurado", {
+                    detail: {
+                        cantidad: registros.length,
+                        registros
+                    }
+                }));
+
                 localStorage.setItem(CLAVE_HISTORIAL, JSON.stringify(listaActual.filter((h) => String(h.id) !== String(idHistorial))));
                 renderizarHistorial(puedeGestionarFilas, onRecargar);
                 if (typeof onRecargar === "function") await onRecargar();

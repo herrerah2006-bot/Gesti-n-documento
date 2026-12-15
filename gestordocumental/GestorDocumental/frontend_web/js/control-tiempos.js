@@ -1,87 +1,119 @@
 document.addEventListener("DOMContentLoaded", () => {
-    const URL_BACKEND_EXTERNO = "https://gesti-n-documento.onrender.com";
     const CLAVE_HISTORIAL_TIEMPOS = "historial_borrados_control_tiempos";
+    const CLAVE_RESPALDO_TIEMPOS = "control_tiempos";
+    const CLAVE_REPORTES_LOCAL = "contratos_indexados";
     const CACHE_TTL_MS = 45000;
     const FETCH_TIMEOUT_MS = 10000;
+    const bs = window.baseSistema || null;
+
+    const leerJson = (clave, defecto = null) => {
+        if (bs) return bs.leerDato(clave, defecto);
+        try {
+            const raw = localStorage.getItem(clave);
+            return raw !== null ? JSON.parse(raw) : defecto;
+        } catch {
+            return defecto;
+        }
+    };
+
+    const guardarJson = (clave, valor) => {
+        if (bs) return bs.guardarDato(clave, valor);
+        try {
+            localStorage.setItem(clave, JSON.stringify(valor));
+            return true;
+        } catch {
+            return false;
+        }
+    };
 
     function obtenerBaseUrl() {
+        if (bs && typeof bs.obtenerUrlBackend === "function") {
+            const u = bs.obtenerUrlBackend();
+            if (u) return String(u).replace(/\/+$/, "");
+        }
         if (typeof window.obtenerUrlBaseBackend === "function") {
-            return window.obtenerUrlBaseBackend();
+            const u = window.obtenerUrlBaseBackend();
+            if (u) return String(u).replace(/\/+$/, "");
         }
-        if (URL_BACKEND_EXTERNO && URL_BACKEND_EXTERNO.trim()) {
-            return URL_BACKEND_EXTERNO.trim().replace(/\/+$/, "");
+        if (window.BACKEND_URL) {
+            return String(window.BACKEND_URL).replace(/\/+$/, "");
         }
-        if (window.location.protocol === "http:" || window.location.protocol === "https:") {
-            return window.location.origin;
-        }
-        return "http://localhost:3000";
+        try {
+            const guardada = localStorage.getItem("url_backend") || localStorage.getItem("backend_url");
+            if (guardada) return String(guardada).replace(/\/+$/, "");
+        } catch {}
+        return String(window.location.origin || "").replace(/\/+$/, "");
     }
 
-    async function fetchConTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+    async function pedirApi(ruta, opciones = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+        if (bs && typeof bs.pedirJson === "function") {
+            return bs.pedirJson(ruta, { ...opciones, timeoutMs });
+        }
+        const base = obtenerBaseUrl();
+        const url = ruta.startsWith("http") ? ruta : `${base}${ruta.startsWith("/") ? "" : "/"}${ruta}`;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
-            return await fetch(url, { ...options, signal: controller.signal });
+            const resp = await fetch(url, {
+                ...opciones,
+                signal: controller.signal,
+                headers: { "Content-Type": "application/json", ...(opciones.headers || {}) }
+            });
+            const data = await resp.json().catch(() => ({}));
+            return { ok: resp.ok, status: resp.status, data };
+        } catch (err) {
+            return {
+                ok: false,
+                status: 0,
+                data: { mensaje: err?.name === "AbortError" ? "Tiempo de espera agotado." : (err?.message || "Error de red") }
+            };
         } finally {
             clearTimeout(timer);
         }
     }
 
+    const extraerListaRespuesta = (payload) =>
+        Array.isArray(payload) ? payload
+            : Array.isArray(payload?.data) ? payload.data
+            : Array.isArray(payload?.registros) ? payload.registros
+            : Array.isArray(payload?.documentos) ? payload.documentos
+            : [];
+
     function extraerIdRegistro(r) {
         if (!r || typeof r !== "object") return null;
         const candidato = r.id ?? r.ID ?? r.id_control_tiempo ?? r.idControlTiempo ?? null;
-        if (candidato === null || candidato === undefined || String(candidato).trim() === "") {
-            return null;
-        }
-        return candidato;
+        return candidato === null || candidato === undefined || String(candidato).trim() === "" ? null : candidato;
     }
 
     function normalizarClaveFecha(fechaStr) {
         const raw = String(fechaStr || "").trim();
-        const matchLatam = raw.match(/(\d{2})\/(\d{2})\/(\d{4})/);
-        if (matchLatam) return `${matchLatam[3]}-${matchLatam[2]}-${matchLatam[1]}`;
-        const matchIso = raw.match(/(\d{4})-(\d{2})-(\d{2})/);
-        if (matchIso) return `${matchIso[1]}-${matchIso[2]}-${matchIso[3]}`;
-        return raw;
+        const lat = raw.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+        if (lat) return `${lat[3]}-${lat[2]}-${lat[1]}`;
+        const iso = raw.match(/(\d{4})-(\d{2})-(\d{2})/);
+        return iso ? `${iso[1]}-${iso[2]}-${iso[3]}` : raw;
     }
 
     function formatearFechaLatamDesdeIso(isoStr) {
-        const matchIso = String(isoStr || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
-        if (!matchIso) return String(isoStr || "").trim();
-        return `${matchIso[3]}/${matchIso[2]}/${matchIso[1]}`;
+        const m = String(isoStr || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        return m ? `${m[3]}/${m[2]}/${m[1]}` : String(isoStr || "").trim();
     }
 
     function extraerAnioMesYDias(corte) {
         const clave = normalizarClaveFecha(corte?.claveFecha || corte?.fechaTurno || "");
-        const isoMatch = clave.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-        if (isoMatch) {
-            return {
-                ym: `${isoMatch[1]}-${isoMatch[2]}`,
-                dia: Number(isoMatch[3])
-            };
-        }
+        const iso = clave.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (iso) return { ym: `${iso[1]}-${iso[2]}`, dia: Number(iso[3]) };
 
-        const rawTurno = String(corte?.fechaTurno || "").trim();
-        const latMatch = rawTurno.match(/^(\d{2})[-/](\d{2})[-/](\d{4})/);
-        if (latMatch) {
-            return {
-                ym: `${latMatch[3]}-${latMatch[2]}`,
-                dia: Number(latMatch[1])
-            };
-        }
+        const lat = String(corte?.fechaTurno || "").trim().match(/^(\d{2})[-/](\d{2})[-/](\d{4})/);
+        if (lat) return { ym: `${lat[3]}-${lat[2]}`, dia: Number(lat[1]) };
 
         return { ym: "", dia: NaN };
     }
 
-    let sesion = null;
-    try { sesion = JSON.parse(localStorage.getItem("sesion_usuario")); } catch {}
-
-    const rol = String(sesion && sesion.rol ? sesion.rol : "usuario").toLowerCase();
-    const esAdmin = rol === "administrador";
-    const nombreMostrar = sesion && sesion.user ? sesion.user : "Usuario";
-    const claveUsuario = (sesion && (sesion.user || sesion.usuario)
-        ? String(sesion.user || sesion.usuario).trim().toLowerCase()
-        : "invitado").replace(/[^a-z0-9_-]/g, "_") || "invitado";
+    const sesion = bs ? bs.obtenerSesion() : leerJson("sesion_usuario", null);
+    const rol = String(sesion?.rol || "usuario").toLowerCase();
+    const esAdmin = bs ? bs.esAdmin() : rol === "administrador";
+    const nombreMostrar = sesion?.user || sesion?.usuario || "Usuario";
+    const claveUsuario = String(nombreMostrar).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_") || "invitado";
 
     const ultimoUsuarioTiempos = sessionStorage.getItem("ultimo_usuario_tiempos");
     if (ultimoUsuarioTiempos && ultimoUsuarioTiempos !== claveUsuario) {
@@ -108,21 +140,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function guardarCacheTiempos(registros, totalDocs) {
         try {
-            sessionStorage.setItem(
-                claveCacheTiempos,
-                JSON.stringify({ ts: Date.now(), registros, totalDocs })
-            );
+            sessionStorage.setItem(claveCacheTiempos, JSON.stringify({ ts: Date.now(), registros, totalDocs }));
         } catch {}
     }
 
-    function invalidarCacheTiempos() {
+    const invalidarCacheTiempos = () => {
         try { sessionStorage.removeItem(claveCacheTiempos); } catch {}
-    }
+    };
 
     const headerUsuarioEl = document.getElementById("headerUsuarioTexto");
     const headerRolEl = document.getElementById("headerRolBadge");
     const headerAvatarEl = document.getElementById("headerInicialAvatar");
-
     if (headerUsuarioEl) headerUsuarioEl.textContent = nombreMostrar;
     if (headerRolEl) headerRolEl.textContent = rol;
     if (headerAvatarEl) headerAvatarEl.textContent = nombreMostrar.charAt(0).toUpperCase() || "U";
@@ -141,8 +169,9 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     function guardarHistorialTiempo(tipo, detalle, datos) {
-        const hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL_TIEMPOS) || "[]");
-        hist.unshift({
+        const hist = leerJson(CLAVE_HISTORIAL_TIEMPOS, []);
+        const lista = Array.isArray(hist) ? hist : [];
+        lista.unshift({
             id: Date.now() + Math.random(),
             origen: "control_tiempos",
             tipo,
@@ -152,8 +181,8 @@ document.addEventListener("DOMContentLoaded", () => {
             fecha: new Date().toLocaleString(),
             datos
         });
-        if (hist.length > 50) hist.length = 50;
-        localStorage.setItem(CLAVE_HISTORIAL_TIEMPOS, JSON.stringify(hist));
+        if (lista.length > 50) lista.length = 50;
+        guardarJson(CLAVE_HISTORIAL_TIEMPOS, lista);
     }
 
     const tbody = document.getElementById("tablaTiemposBody");
@@ -172,28 +201,23 @@ document.addEventListener("DOMContentLoaded", () => {
     let cargandoActualmente = false;
     const clavesSeleccionadas = new Set();
 
-    function tieneFiltroDiasActivo() {
-        const mesSel = (inputMesFiltroDias?.value || "").trim();
-        const rawDesde = (inputDiaDesde?.value || "").trim();
-        const rawHasta = (inputDiaHasta?.value || "").trim();
-        return Boolean(mesSel || rawDesde !== "" || rawHasta !== "");
-    }
+    const tieneFiltroDiasActivo = () => Boolean(
+        (inputMesFiltroDias?.value || "").trim() ||
+        (inputDiaDesde?.value || "").trim() !== "" ||
+        (inputDiaHasta?.value || "").trim() !== ""
+    );
 
-    function obtenerClaveFilaTiempo(corte, idx) {
-        return String(corte?.claveFecha || corte?.fechaTurno || corte?.id || `fila_${idx}`);
-    }
+    const obtenerClaveFilaTiempo = (corte, idx) =>
+        String(corte?.claveFecha || corte?.fechaTurno || corte?.id || `fila_${idx}`);
 
     function obtenerRegistrosFiltradosPorDiaDelMes() {
         const mesSel = (inputMesFiltroDias?.value || "").trim();
         const rawDesde = (inputDiaDesde?.value || "").trim();
         const rawHasta = (inputDiaHasta?.value || "").trim();
-
         const diaDesde = rawDesde !== "" ? Math.max(1, Math.min(31, Number(rawDesde))) : null;
         const diaHasta = rawHasta !== "" ? Math.max(1, Math.min(31, Number(rawHasta))) : null;
 
-        if (!mesSel && diaDesde === null && diaHasta === null) {
-            return [...registrosTiemposMysql];
-        }
+        if (!mesSel && diaDesde === null && diaHasta === null) return [...registrosTiemposMysql];
 
         return registrosTiemposMysql.filter((corte) => {
             const { ym, dia } = extraerAnioMesYDias(corte);
@@ -204,27 +228,22 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    function extractoIdArray(r) {
-        const idVal = extraerIdRegistro(r);
-        return idVal !== null ? [idVal] : [];
-    }
-
     function normalizarCorte(r) {
         const fechaTurnoRaw = String(r.fechaTurno ?? r.fecha_turno ?? "").trim();
         const claveFecha = normalizarClaveFecha(fechaTurnoRaw);
-        const fechaMostrada = /^\d{4}-\d{2}-\d{2}$/.test(claveFecha)
-            ? formatearFechaLatamDesdeIso(claveFecha)
-            : fechaTurnoRaw;
+        const idVal = extraerIdRegistro(r);
 
         return {
-            id: extraerIdRegistro(r),
-            idsAgrupados: Array.isArray(r.idsAgrupados) ? [...r.idsAgrupados] : extractoIdArray(r),
+            id: idVal,
+            idsAgrupados: Array.isArray(r.idsAgrupados) ? [...r.idsAgrupados] : (idVal !== null ? [idVal] : []),
             claveFecha,
-            fechaTurno: fechaMostrada || fechaTurnoRaw,
+            fechaTurno: /^\d{4}-\d{2}-\d{2}$/.test(claveFecha)
+                ? formatearFechaLatamDesdeIso(claveFecha)
+                : (fechaTurnoRaw || claveFecha),
             cantidad1: 1,
             horaInicio1: r.horaInicio1 ?? r.hora_inicio_1 ?? "10:00 a. m.",
             horaFin1: r.horaFin1 ?? r.hora_fin_1 ?? "11:30 a. m.",
-            cantidad2: Math.max(0, Number(r.cantidad2 ?? r.cantidad_2 ?? 0)),
+            cantidad2: Math.max(0, Number(r.cantidad2 ?? r.cantidad_2 ?? r.totalContratos ?? 0)),
             horaInicio2: r.horaInicio2 ?? r.hora_inicio_2 ?? "11:00 a. m.",
             horaFin2: r.horaFin2 ?? r.hora_fin_2 ?? "17:00 p. m.",
             horasPorcentaje: r.horasPorcentaje ?? r.horas_por_porcentaje ?? "2:00",
@@ -235,69 +254,83 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function contarDocumentosPorFecha(listaClientes) {
         const conteo = new Map();
-        const arr = Array.isArray(listaClientes) ? listaClientes : [];
-        for (let i = 0; i < arr.length; i++) {
-            const doc = arr[i];
-            const fProceso = doc.fechaProceso ?? doc.fecha_proceso ?? doc.fechaRegistro ?? doc.fecha_registro ?? "";
-            const clave = normalizarClaveFecha(fProceso);
-            if (!clave) continue;
-            conteo.set(clave, (conteo.get(clave) || 0) + 1);
-        }
+        (Array.isArray(listaClientes) ? listaClientes : []).forEach((doc) => {
+            const clave = normalizarClaveFecha(
+                doc.fechaProceso ?? doc.fecha_proceso ?? doc.fechaRegistro ?? doc.fecha_registro ?? ""
+            );
+            if (clave) conteo.set(clave, (conteo.get(clave) || 0) + 1);
+        });
         return conteo;
     }
 
     function consolidarYVincularAReportes(listaTiemposRaw, listaClientesRaw) {
         const conteoPorFecha = contarDocumentosPorFecha(listaClientesRaw);
         const mapaTiempos = new Map();
-        const tiemposArr = Array.isArray(listaTiemposRaw) ? listaTiemposRaw : [];
 
-        for (let i = 0; i < tiemposArr.length; i++) {
-            const filaNorm = normalizarCorte(tiemposArr[i]);
+        (Array.isArray(listaTiemposRaw) ? listaTiemposRaw : []).forEach((item) => {
+            const filaNorm = normalizarCorte(item);
             const clave = filaNorm.claveFecha || "SIN_FECHA";
 
             if (!mapaTiempos.has(clave)) {
-                mapaTiempos.set(clave, {
-                    ...filaNorm,
-                    cantidad1: 1,
-                    idsAgrupados: [...filaNorm.idsAgrupados]
-                });
-            } else {
-                const existente = mapaTiempos.get(clave);
-                existente.cantidad1 = 1;
-                for (let j = 0; j < filaNorm.idsAgrupados.length; j++) {
-                    const idItem = filaNorm.idsAgrupados[j];
-                    if (!existente.idsAgrupados.includes(idItem)) {
-                        existente.idsAgrupados.push(idItem);
-                    }
-                }
-                if (filaNorm.horaInicio1) existente.horaInicio1 = filaNorm.horaInicio1;
-                if (filaNorm.horaFin1) existente.horaFin1 = filaNorm.horaFin1;
-                if (filaNorm.horaInicio2) existente.horaInicio2 = filaNorm.horaInicio2;
-                if (filaNorm.horaFin2) existente.horaFin2 = filaNorm.horaFin2;
-                if (filaNorm.horasPorcentaje) existente.horasPorcentaje = filaNorm.horasPorcentaje;
-                if (filaNorm.horasPorProceso) existente.horasPorProceso = filaNorm.horasPorProceso;
-                if (filaNorm.totalHoras) existente.totalHoras = filaNorm.totalHoras;
+                mapaTiempos.set(clave, { ...filaNorm, cantidad1: 1, idsAgrupados: [...filaNorm.idsAgrupados] });
+                return;
             }
-        }
+
+            const existente = mapaTiempos.get(clave);
+            existente.cantidad1 = 1;
+            filaNorm.idsAgrupados.forEach((idItem) => {
+                if (!existente.idsAgrupados.includes(idItem)) existente.idsAgrupados.push(idItem);
+            });
+            ["horaInicio1", "horaFin1", "horaInicio2", "horaFin2", "horasPorcentaje", "horasPorProceso", "totalHoras"]
+                .forEach((campo) => { if (filaNorm[campo]) existente[campo] = filaNorm[campo]; });
+        });
 
         const filasFinales = [];
         conteoPorFecha.forEach((totalDocsDia, claveFecha) => {
             if (totalDocsDia <= 0) return;
             const baseTiempo = mapaTiempos.get(claveFecha) || normalizarCorte({ fechaTurno: claveFecha });
-            const fechaTexto = /^\d{4}-\d{2}-\d{2}$/.test(claveFecha)
-                ? formatearFechaLatamDesdeIso(claveFecha)
-                : (baseTiempo.fechaTurno || claveFecha);
-
             filasFinales.push({
                 ...baseTiempo,
                 claveFecha,
-                fechaTurno: fechaTexto,
+                fechaTurno: /^\d{4}-\d{2}-\d{2}$/.test(claveFecha)
+                    ? formatearFechaLatamDesdeIso(claveFecha)
+                    : (baseTiempo.fechaTurno || claveFecha),
                 cantidad1: 1,
                 cantidad2: totalDocsDia
             });
         });
 
         return filasFinales;
+    }
+
+    function ponerEstadoMysql(texto, clase) {
+        if (!estadoMysql) return;
+        estadoMysql.textContent = texto;
+        estadoMysql.className = clase;
+    }
+
+    function cargarDesdeRespaldoLocal() {
+        const clientesLocal = leerJson(CLAVE_REPORTES_LOCAL, []);
+        const tiemposLocal = leerJson(CLAVE_RESPALDO_TIEMPOS, []);
+        const listaClientes = Array.isArray(clientesLocal) ? clientesLocal : [];
+        const listaTiempos = Array.isArray(tiemposLocal) ? tiemposLocal : [];
+
+        totalDocumentosReportes = listaClientes.length;
+        registrosTiemposMysql = consolidarYVincularAReportes(listaTiempos, listaClientes);
+        guardarJson(CLAVE_RESPALDO_TIEMPOS, registrosTiemposMysql);
+
+        if (registrosTiemposMysql.length > 0) {
+            ponerEstadoMysql(
+                `Modo local (${registrosTiemposMysql.length} días | ${totalDocumentosReportes} docs)`,
+                "text-[11px] text-amber-700 font-medium"
+            );
+        } else {
+            ponerEstadoMysql(
+                "Sin documentos vigentes en Reportes (0)",
+                "text-[11px] text-slate-500 font-medium"
+            );
+        }
+        guardarCacheTiempos(registrosTiemposMysql, totalDocumentosReportes);
     }
 
     async function cargarTiemposDesdeMysql({ forzarRed = false } = {}) {
@@ -308,102 +341,112 @@ document.addEventListener("DOMContentLoaded", () => {
             if (cached) {
                 registrosTiemposMysql = cached.registros || [];
                 totalDocumentosReportes = cached.totalDocs || 0;
-                if (estadoMysql) {
-                    estadoMysql.textContent = totalDocumentosReportes === 0
+                ponerEstadoMysql(
+                    totalDocumentosReportes === 0 && registrosTiemposMysql.length === 0
                         ? "Sin documentos vigentes en Reportes (0)"
-                        : `Caché activa (${registrosTiemposMysql.length} días | ${totalDocumentosReportes} docs)`;
-                    estadoMysql.className = "text-[11px] text-emerald-700 font-medium";
-                }
+                        : `Caché activa (${registrosTiemposMysql.length} días | ${totalDocumentosReportes} docs)`,
+                    "text-[11px] text-emerald-700 font-medium"
+                );
                 renderTablaTiempos();
                 return;
             }
         }
 
         cargandoActualmente = true;
-        const baseUrl = obtenerBaseUrl();
-        if (estadoMysql) {
-            estadoMysql.textContent = "Consultando MySQL...";
-            estadoMysql.className = "text-[11px] text-slate-500";
-        }
+        ponerEstadoMysql("Consultando MySQL...", "text-[11px] text-slate-500");
 
         try {
             const [respTiempos, respClientes] = await Promise.all([
-                fetchConTimeout(`${baseUrl}/api/control-tiempos`, { method: "GET" }),
-                fetchConTimeout(`${baseUrl}/api/clientes`, { method: "GET" })
+                pedirApi("/api/control-tiempos", { method: "GET" }),
+                pedirApi("/api/clientes", { method: "GET" })
             ]);
 
-            if (!respTiempos.ok) throw new Error(`HTTP control-tiempos ${respTiempos.status}`);
-            if (!respClientes.ok) throw new Error(`HTTP clientes ${respClientes.status}`);
+            if (!respTiempos.ok || !respClientes.ok) {
+                cargarDesdeRespaldoLocal();
+                renderTablaTiempos();
+                return;
+            }
 
-            const [dataTiempos, dataClientes] = await Promise.all([
-                respTiempos.json(),
-                respClientes.json()
-            ]);
-
-            const listaTiempos = Array.isArray(dataTiempos)
-                ? dataTiempos
-                : (Array.isArray(dataTiempos.data) ? dataTiempos.data : (Array.isArray(dataTiempos.registros) ? dataTiempos.registros : []));
-
-            const listaClientes = Array.isArray(dataClientes)
-                ? dataClientes
-                : (Array.isArray(dataClientes.data) ? dataClientes.data : (Array.isArray(dataClientes.documentos) ? dataClientes.documentos : []));
-
+            const listaTiempos = extraerListaRespuesta(respTiempos.data);
+            const listaClientes = extraerListaRespuesta(respClientes.data);
             totalDocumentosReportes = listaClientes.length;
 
-            if (totalDocumentosReportes === 0) {
-                registrosTiemposMysql = [];
-                if (estadoMysql) {
-                    estadoMysql.textContent = "Sin documentos vigentes en Reportes (0)";
-                    estadoMysql.className = "text-[11px] text-slate-500 font-medium";
-                }
+            registrosTiemposMysql = consolidarYVincularAReportes(listaTiempos, listaClientes);
+            guardarJson(CLAVE_RESPALDO_TIEMPOS, registrosTiemposMysql);
+
+            if (registrosTiemposMysql.length === 0) {
+                ponerEstadoMysql("Sin documentos vigentes en Reportes (0)", "text-[11px] text-slate-500 font-medium");
             } else {
-                registrosTiemposMysql = consolidarYVincularAReportes(listaTiempos, listaClientes);
-                if (estadoMysql) {
-                    estadoMysql.textContent = `MySQL conectado (${registrosTiemposMysql.length} días | ${totalDocumentosReportes} docs)`;
-                    estadoMysql.className = "text-[11px] text-emerald-700 font-medium";
-                }
+                ponerEstadoMysql(
+                    `MySQL conectado (${registrosTiemposMysql.length} días | ${totalDocumentosReportes} docs)`,
+                    "text-[11px] text-emerald-700 font-medium"
+                );
             }
 
             guardarCacheTiempos(registrosTiemposMysql, totalDocumentosReportes);
-        } catch (err) {
-            const esTimeout = err && err.name === "AbortError";
-            totalDocumentosReportes = 0;
-            registrosTiemposMysql = [];
-            if (estadoMysql) {
-                estadoMysql.textContent = esTimeout
-                    ? "Tiempo de espera agotado al conectar con Render/MySQL. Pulsa Actualizar."
-                    : `Error al conectar con MySQL (${baseUrl})`;
-                estadoMysql.className = "text-[11px] text-red-600 font-medium";
-            }
+        } catch {
+            cargarDesdeRespaldoLocal();
         } finally {
             cargandoActualmente = false;
         }
         renderTablaTiempos();
     }
 
+    function sincronizarAlCambiarReportes() {
+        clavesSeleccionadas.clear();
+        invalidarCacheTiempos();
+        cargarTiemposDesdeMysql({ forzarRed: true });
+    }
+
+    window.addEventListener("storage", (e) => {
+        if (!e.key || e.key === CLAVE_REPORTES_LOCAL || e.key === CLAVE_RESPALDO_TIEMPOS || e.key.includes("reporte") || e.key.includes("contrato")) {
+            sincronizarAlCambiarReportes();
+        }
+    });
+
+    window.addEventListener("reportes_actualizados", sincronizarAlCambiarReportes);
+    window.addEventListener("focus", () => cargarTiemposDesdeMysql({ forzarRed: true }));
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") cargarTiemposDesdeMysql({ forzarRed: true });
+    });
+
+    function construirCeldasCorteHtml(corte, envolverTd = true) {
+        const tag = envolverTd ? "td" : "th";
+        const cls = envolverTd ? 'class="p-2 border-r' : 'style="border: 1px solid black; padding: 6px;';
+        const fin = envolverTd ? '"' : '"';
+        return `
+            <${tag} ${cls} font-bold${fin}>${corte.fechaTurno || ""}</${tag}>
+            <${tag} ${cls} font-semibold${fin}>1</${tag}>
+            <${tag} ${cls}${fin}>${corte.horaInicio1 || ""}</${tag}>
+            <${tag} ${cls}${fin}>${corte.horaFin1 || ""}</${tag}>
+            <${tag} ${cls} font-semibold text-blue-700${fin}>${corte.cantidad2 ?? 0}</${tag}>
+            <${tag} ${cls}${fin}>${corte.horaInicio2 || ""}</${tag}>
+            <${tag} ${cls}${fin}>${corte.horaFin2 || ""}</${tag}>
+            <${tag} ${cls}${fin}>${corte.horasPorcentaje || ""}</${tag}>
+            <${tag} ${cls}${fin}>${corte.horasPorProceso || ""}</${tag}>
+            <${tag} class="${envolverTd ? "p-2 font-bold" : ""}" ${!envolverTd ? 'style="border: 1px solid black; padding: 6px; font-weight: bold;"' : ""}>${corte.totalHoras || ""}</${tag}>
+        `;
+    }
+
     function renderTablaTiempos() {
         const filtrados = obtenerRegistrosFiltradosPorDiaDelMes();
-        const colsTotal = 11;
-
         if (chkTodosTiempos) {
             chkTodosTiempos.checked = filtrados.length > 0 && filtrados.every((c, idx) =>
                 clavesSeleccionadas.has(obtenerClaveFilaTiempo(c, idx))
             );
         }
 
-        if (totalDocumentosReportes === 0 || filtrados.length === 0) {
+        if (filtrados.length === 0) {
             tbody.innerHTML = `
                 <tr>
-                    <td colspan="${colsTotal}" class="p-4 text-center text-gray-500">No hay registros en Control de Tiempos para los días del mes seleccionados.</td>
+                    <td colspan="11" class="p-4 text-center text-gray-500">No hay registros en Control de Tiempos para los días del mes seleccionados.</td>
                 </tr>
             `;
             return;
         }
 
         const frag = document.createDocumentFragment();
-
-        for (let i = 0; i < filtrados.length; i++) {
-            const corte = filtrados[i];
+        filtrados.forEach((corte, i) => {
             const claveFila = obtenerClaveFilaTiempo(corte, i);
             const fila = document.createElement("tr");
             fila.className = "border-b border-gray-200 hover:bg-gray-50 text-center";
@@ -425,56 +468,30 @@ document.addEventListener("DOMContentLoaded", () => {
             });
             tdSel.appendChild(chk);
             fila.appendChild(tdSel);
-
-            fila.innerHTML += `
-                <td class="p-2 border-r font-bold">${corte.fechaTurno || ""}</td>
-                <td class="p-2 border-r font-semibold">1</td>
-                <td class="p-2 border-r">${corte.horaInicio1 || ""}</td>
-                <td class="p-2 border-r">${corte.horaFin1 || ""}</td>
-                <td class="p-2 border-r font-semibold text-blue-700">${corte.cantidad2}</td>
-                <td class="p-2 border-r">${corte.horaInicio2 || ""}</td>
-                <td class="p-2 border-r">${corte.horaFin2 || ""}</td>
-                <td class="p-2 border-r">${corte.horasPorcentaje || ""}</td>
-                <td class="p-2 border-r">${corte.horasPorProceso || ""}</td>
-                <td class="p-2 font-bold">${corte.totalHoras || ""}</td>
-            `;
-
+            fila.insertAdjacentHTML("beforeend", construirCeldasCorteHtml(corte, true));
             frag.appendChild(fila);
-        }
+        });
 
         tbody.replaceChildren(frag);
     }
 
     chkTodosTiempos?.addEventListener("change", () => {
         const filtrados = obtenerRegistrosFiltradosPorDiaDelMes();
-        if (chkTodosTiempos.checked) {
-            filtrados.forEach((c, idx) => clavesSeleccionadas.add(obtenerClaveFilaTiempo(c, idx)));
-        } else {
-            filtrados.forEach((c, idx) => clavesSeleccionadas.delete(obtenerClaveFilaTiempo(c, idx)));
-        }
+        filtrados.forEach((c, idx) => {
+            const clave = obtenerClaveFilaTiempo(c, idx);
+            if (chkTodosTiempos.checked) clavesSeleccionadas.add(clave);
+            else clavesSeleccionadas.delete(clave);
+        });
         renderTablaTiempos();
     });
 
-    btnBuscarDias?.addEventListener("click", () => {
-        renderTablaTiempos();
+    [btnBuscarDias, inputMesFiltroDias, inputDiaDesde, inputDiaHasta].forEach((el) => {
+        el?.addEventListener(el?.tagName === "INPUT" && el?.type === "number" ? "input" : "change", renderTablaTiempos);
     });
-
-    inputMesFiltroDias?.addEventListener("change", () => {
-        renderTablaTiempos();
-    });
-
-    inputDiaDesde?.addEventListener("input", () => {
-        renderTablaTiempos();
-    });
-
-    inputDiaHasta?.addEventListener("input", () => {
-        renderTablaTiempos();
-    });
+    btnBuscarDias?.addEventListener("click", renderTablaTiempos);
 
     btnLimpiarDias?.addEventListener("click", () => {
-        if (inputMesFiltroDias) inputMesFiltroDias.value = "";
-        if (inputDiaDesde) inputDiaDesde.value = "";
-        if (inputDiaHasta) inputDiaHasta.value = "";
+        [inputMesFiltroDias, inputDiaDesde, inputDiaHasta].forEach((inp) => { if (inp) inp.value = ""; });
         renderTablaTiempos();
     });
 
@@ -489,55 +506,42 @@ document.addEventListener("DOMContentLoaded", () => {
             alert("No hay registros vigentes para borrar.");
             return;
         }
-        if (!confirm(`¿Seguro que deseas BORRAR TODOS los registros (${registrosTiemposMysql.length}) de Control de Tiempos en MySQL?`)) return;
-
-        const baseUrl = obtenerBaseUrl();
-        try {
-            for (const corte of registrosTiemposMysql) {
-                const idsAeliminar = Array.isArray(corte.idsAgrupados) && corte.idsAgrupados.length > 0
-                    ? corte.idsAgrupados
-                    : (corte.id ? [corte.id] : []);
-
-                if (idsAeliminar.length > 0) {
-                    for (const idItem of idsAeliminar) {
-                        const resp = await fetchConTimeout(`${baseUrl}/api/control-tiempos/${idItem}`, { method: "DELETE" });
-                        const data = await resp.json().catch(() => ({}));
-                        if (!resp.ok || data.status === "error") {
-                            alert(`⚠ No se pudo borrar un registro de MySQL: ${data.mensaje || `HTTP ${resp.status}`}`);
-                            return;
-                        }
-                    }
-                } else if (corte.fechaTurno) {
-                    const resp = await fetchConTimeout(`${baseUrl}/api/control-tiempos/por-fecha`, {
-                        method: "DELETE",
-                        headers: { "Content-Type": "application/json; charset=UTF-8" },
-                        body: JSON.stringify({ fechaTurno: corte.fechaTurno })
-                    });
-                    const data = await resp.json().catch(() => ({}));
-                    if (!resp.ok || data.status === "error") {
-                        alert(`⚠ No se pudo borrar un registro de MySQL: ${data.mensaje || `HTTP ${resp.status}`}`);
-                        return;
-                    }
-                }
-            }
-        } catch {
-            alert("⚠ Error de conexión al borrar la tabla en MySQL.");
-            return;
-        }
+        if (!confirm(`¿Seguro que deseas BORRAR TODOS los registros (${registrosTiemposMysql.length}) de Control de Tiempos?`)) return;
 
         guardarHistorialTiempo("tabla", `Borrado completo de Control de Tiempos (${registrosTiemposMysql.length} días)`, registrosTiemposMysql);
+
+        for (const corte of registrosTiemposMysql) {
+            const ids = Array.isArray(corte.idsAgrupados) && corte.idsAgrupados.length > 0
+                ? corte.idsAgrupados
+                : (corte.id ? [corte.id] : []);
+
+            if (ids.length > 0) {
+                for (const idItem of ids) {
+                    await pedirApi(`/api/control-tiempos/${idItem}`, { method: "DELETE" });
+                }
+            } else if (corte.fechaTurno) {
+                await pedirApi("/api/control-tiempos/por-fecha", {
+                    method: "DELETE",
+                    body: JSON.stringify({ fechaTurno: corte.fechaTurno })
+                });
+            }
+        }
+
+        guardarJson(CLAVE_RESPALDO_TIEMPOS, []);
+        registrosTiemposMysql = [];
         clavesSeleccionadas.clear();
         invalidarCacheTiempos();
-        await cargarTiemposDesdeMysql({ forzarRed: true });
-        alert("✔ Tabla eliminada de MySQL y respaldada en el historial.");
+        renderTablaTiempos();
+        ponerEstadoMysql("Tabla borrada y respaldada en historial", "text-[11px] text-amber-700 font-medium");
+        alert("✔ Tabla eliminada y respaldada en el historial.");
     });
 
     const modalHist = document.getElementById("modalHistorialTiempos");
 
     async function restaurarRegistroTiempo(idHistorial) {
         if (!esAdmin) return;
-        const hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL_TIEMPOS) || "[]");
-        const entrada = hist.find((h) => String(h.id) === String(idHistorial));
+        const hist = leerJson(CLAVE_HISTORIAL_TIEMPOS, []);
+        const entrada = (Array.isArray(hist) ? hist : []).find((h) => String(h.id) === String(idHistorial));
         if (!entrada || !entrada.datos) {
             alert("⚠ No se encontraron los datos para restaurar.");
             return;
@@ -547,20 +551,15 @@ document.addEventListener("DOMContentLoaded", () => {
             ? entrada.datos
             : [entrada.datos];
 
-        const baseUrl = obtenerBaseUrl();
+        const respClientes = await pedirApi("/api/clientes", { method: "GET" });
+        const listaClientes = respClientes.ok ? extraerListaRespuesta(respClientes.data) : leerJson(CLAVE_REPORTES_LOCAL, []);
+        const consolidadas = consolidarYVincularAReportes(listaArestaurar, listaClientes);
 
-        try {
-            const respClientes = await fetchConTimeout(`${baseUrl}/api/clientes`, { method: "GET" });
-            const dataClientes = respClientes.ok ? await respClientes.json() : [];
-            const listaClientes = Array.isArray(dataClientes)
-                ? dataClientes
-                : (Array.isArray(dataClientes.data) ? dataClientes.data : []);
-
-            const consolidadas = consolidarYVincularAReportes(listaArestaurar, listaClientes);
-
-            for (const reg of consolidadas) {
-                const c = normalizarCorte(reg);
-                const payload = {
+        for (const reg of consolidadas) {
+            const c = normalizarCorte(reg);
+            await pedirApi("/api/control-tiempos", {
+                method: "POST",
+                body: JSON.stringify({
                     fechaTurno: c.fechaTurno,
                     cantidad1: 1,
                     horaInicio1: c.horaInicio1,
@@ -571,41 +570,29 @@ document.addEventListener("DOMContentLoaded", () => {
                     horasPorcentaje: c.horasPorcentaje,
                     horasPorProceso: c.horasPorProceso,
                     totalHoras: c.totalHoras
-                };
-
-                const resp = await fetchConTimeout(`${baseUrl}/api/control-tiempos`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json; charset=UTF-8" },
-                    body: JSON.stringify(payload)
-                });
-                const data = await resp.json().catch(() => ({}));
-                if (!resp.ok || data.status === "error") {
-                    alert(`⚠ No se pudo restaurar en MySQL: ${data.mensaje || `HTTP ${resp.status}`}`);
-                    return;
-                }
-            }
-        } catch {
-            alert("⚠ Error de conexión al restaurar en MySQL.");
-            return;
+                })
+            });
         }
 
-        const nuevoHist = hist.filter((h) => String(h.id) !== String(idHistorial));
-        localStorage.setItem(CLAVE_HISTORIAL_TIEMPOS, JSON.stringify(nuevoHist));
+        guardarJson(CLAVE_RESPALDO_TIEMPOS, consolidadas);
+        const nuevoHist = (Array.isArray(hist) ? hist : []).filter((h) => String(h.id) !== String(idHistorial));
+        guardarJson(CLAVE_HISTORIAL_TIEMPOS, nuevoHist);
         renderHistorialTiempos();
         invalidarCacheTiempos();
         await cargarTiemposDesdeMysql({ forzarRed: true });
-        alert("✔ Registro restaurado en MySQL.");
+        alert("✔ Registro restaurado.");
     }
 
     function renderHistorialTiempos() {
         const cont = document.getElementById("listaHistorialTiempos");
-        const hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL_TIEMPOS) || "[]");
+        const hist = leerJson(CLAVE_HISTORIAL_TIEMPOS, []);
         if (!cont) return;
-        if (hist.length === 0) {
+        const lista = Array.isArray(hist) ? hist : [];
+        if (lista.length === 0) {
             cont.innerHTML = `<p class="text-center text-gray-500 py-6">No hay registros eliminados en el historial.</p>`;
             return;
         }
-        cont.innerHTML = hist.map(item => `
+        cont.innerHTML = lista.map((item) => `
             <div class="border rounded p-2.5 bg-slate-50 flex items-center justify-between gap-2">
                 <div>
                     <div class="font-bold text-slate-800">[${String(item.tipo || "").toUpperCase()}] ${item.detalle}</div>
@@ -618,10 +605,8 @@ document.addEventListener("DOMContentLoaded", () => {
             </div>
         `).join("");
 
-        cont.querySelectorAll(".btn-restaurar-tiempo").forEach(btn => {
-            btn.addEventListener("click", () => {
-                restaurarRegistroTiempo(btn.getAttribute("data-restaurar-id"));
-            });
+        cont.querySelectorAll(".btn-restaurar-tiempo").forEach((btn) => {
+            btn.addEventListener("click", () => restaurarRegistroTiempo(btn.getAttribute("data-restaurar-id")));
         });
     }
 
@@ -639,27 +624,25 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     function leerFilasDesdeDomSiExisten() {
-        const filasDom = Array.from(tbody.querySelectorAll("tr"));
-        const extraidas = [];
-        filasDom.forEach((tr) => {
+        return Array.from(tbody.querySelectorAll("tr")).reduce((acc, tr) => {
             const celdas = Array.from(tr.querySelectorAll("td"));
-            if (celdas.length < 11) return;
             const fechaTurno = celdas[1]?.textContent?.trim() || "";
-            if (!fechaTurno) return;
-            extraidas.push({
-                fechaTurno,
-                cantidad1: celdas[2]?.textContent?.trim() || "1",
-                horaInicio1: celdas[3]?.textContent?.trim() || "",
-                horaFin1: celdas[4]?.textContent?.trim() || "",
-                cantidad2: celdas[5]?.textContent?.trim() || "0",
-                horaInicio2: celdas[6]?.textContent?.trim() || "",
-                horaFin2: celdas[7]?.textContent?.trim() || "",
-                horasPorcentaje: celdas[8]?.textContent?.trim() || "",
-                horasPorProceso: celdas[9]?.textContent?.trim() || "",
-                totalHoras: celdas[10]?.textContent?.trim() || ""
-            });
-        });
-        return extraidas;
+            if (celdas.length >= 11 && fechaTurno) {
+                acc.push({
+                    fechaTurno,
+                    cantidad1: celdas[2]?.textContent?.trim() || "1",
+                    horaInicio1: celdas[3]?.textContent?.trim() || "",
+                    horaFin1: celdas[4]?.textContent?.trim() || "",
+                    cantidad2: celdas[5]?.textContent?.trim() || "0",
+                    horaInicio2: celdas[6]?.textContent?.trim() || "",
+                    horaFin2: celdas[7]?.textContent?.trim() || "",
+                    horasPorcentaje: celdas[8]?.textContent?.trim() || "",
+                    horasPorProceso: celdas[9]?.textContent?.trim() || "",
+                    totalHoras: celdas[10]?.textContent?.trim() || ""
+                });
+            }
+            return acc;
+        }, []);
     }
 
     function exportarFilasAExcel(listaFilas, sufijoNombre = "") {
@@ -685,33 +668,19 @@ document.addEventListener("DOMContentLoaded", () => {
                     </tr>
                 </thead>
                 <tbody>
-                    ${listaFilas.map((corte) => `
-                        <tr style="text-align: center;">
-                            <td style="border: 1px solid black; padding: 6px; font-weight: bold;">${corte.fechaTurno || ""}</td>
-                            <td style="border: 1px solid black; padding: 6px;">${corte.cantidad1 ?? 1}</td>
-                            <td style="border: 1px solid black; padding: 6px;">${corte.horaInicio1 || ""}</td>
-                            <td style="border: 1px solid black; padding: 6px;">${corte.horaFin1 || ""}</td>
-                            <td style="border: 1px solid black; padding: 6px;">${corte.cantidad2 ?? 0}</td>
-                            <td style="border: 1px solid black; padding: 6px;">${corte.horaInicio2 || ""}</td>
-                            <td style="border: 1px solid black; padding: 6px;">${corte.horaFin2 || ""}</td>
-                            <td style="border: 1px solid black; padding: 6px;">${corte.horasPorcentaje || ""}</td>
-                            <td style="border: 1px solid black; padding: 6px;">${corte.horasPorProceso || ""}</td>
-                            <td style="border: 1px solid black; padding: 6px; font-weight: bold;">${corte.totalHoras || ""}</td>
-                        </tr>
-                    `).join("")}
+                    ${listaFilas.map((corte) => `<tr style="text-align: center;">${construirCeldasCorteHtml(corte, false)}</tr>`).join("")}
                 </tbody>
             </table>
         `;
 
-        const contenidoHtml = `\ufeff<html><head><meta charset="utf-8"></head><body>${htmlTabla}</body></html>`;
-        const archivoBlob = new Blob([contenidoHtml], { type: "application/vnd.ms-excel;charset=utf-8;" });
+        const archivoBlob = new Blob([`\ufeff<html><head><meta charset="utf-8"></head><body>${htmlTabla}</body></html>`], {
+            type: "application/vnd.ms-excel;charset=utf-8;"
+        });
         const fechaHoy = new Date().toLocaleDateString().replace(/\//g, "-");
-        const nombreArchivo = `Control_Tiempos${sufijoNombre}_${fechaHoy}.xls`;
-
         const urlBlob = window.URL.createObjectURL(archivoBlob);
         const enlaceDescarga = document.createElement("a");
         enlaceDescarga.href = urlBlob;
-        enlaceDescarga.download = nombreArchivo;
+        enlaceDescarga.download = `Control_Tiempos${sufijoNombre}_${fechaHoy}.xls`;
         enlaceDescarga.style.display = "none";
         document.body.appendChild(enlaceDescarga);
         enlaceDescarga.click();
@@ -735,31 +704,14 @@ document.addEventListener("DOMContentLoaded", () => {
             e.preventDefault();
             e.stopPropagation();
         }
-
         const hayFiltro = tieneFiltroDiasActivo();
-        let baseExportar = hayFiltro
-            ? obtenerRegistrosFiltradosPorDiaDelMes()
-            : [...registrosTiemposMysql];
-
-        if (baseExportar.length === 0 && !hayFiltro) {
-            baseExportar = leerFilasDesdeDomSiExisten();
-        }
-
-        const seleccionadas = baseExportar.filter((c, idx) =>
-            clavesSeleccionadas.has(obtenerClaveFilaTiempo(c, idx))
-        );
-
-        const listaFinal = seleccionadas.length > 0 ? seleccionadas : baseExportar;
-        exportarFilasAExcel(listaFinal, hayFiltro ? construirSufijoDias() : "");
+        let baseExportar = hayFiltro ? obtenerRegistrosFiltradosPorDiaDelMes() : [...registrosTiemposMysql];
+        if (baseExportar.length === 0 && !hayFiltro) baseExportar = leerFilasDesdeDomSiExisten();
+        const seleccionadas = baseExportar.filter((c, idx) => clavesSeleccionadas.has(obtenerClaveFilaTiempo(c, idx)));
+        exportarFilasAExcel(seleccionadas.length > 0 ? seleccionadas : baseExportar, hayFiltro ? construirSufijoDias() : "");
     }
 
-    const btnExportarExcel = document.getElementById("btnExportarExcel");
-    if (btnExportarExcel) {
-        btnExportarExcel.addEventListener("click", manejarExportarExcel);
-    }
+    document.getElementById("btnExportarExcel")?.addEventListener("click", manejarExportarExcel);
 
-    // Difiere la carga de red para que la UI y DevTools (F12) abran sin congelarse
-    setTimeout(() => {
-        cargarTiemposDesdeMysql({ forzarRed: false });
-    }, 60);
+    setTimeout(() => cargarTiemposDesdeMysql({ forzarRed: false }), 60);
 });

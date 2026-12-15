@@ -67,6 +67,31 @@ class ModuloLogin extends BaseSistema {
         }
     }
 
+    leerTextoSeguro(clave, defecto = "") {
+        return typeof this.leerTexto === "function"
+            ? this.leerTexto(clave, defecto)
+            : (() => {
+                try {
+                    const v = localStorage.getItem(clave);
+                    return v !== null ? v : defecto;
+                } catch (_) {
+                    return defecto;
+                }
+            })();
+    }
+
+    guardarTextoSeguro(clave, valor) {
+        if (typeof this.guardarTexto === "function") {
+            return this.guardarTexto(clave, valor);
+        }
+        try {
+            localStorage.setItem(clave, String(valor ?? ""));
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
     obtenerIndiceFraseDiaria(total) {
         const hoy = new Date();
         const semilla = hoy.getFullYear() * 10000 + (hoy.getMonth() + 1) * 100 + hoy.getDate();
@@ -83,21 +108,13 @@ class ModuloLogin extends BaseSistema {
         if (sesion && (sesion.user || sesion.usuario)) {
             return String(sesion.user || sesion.usuario).trim();
         }
-
-        try {
-            const ultimo = localStorage.getItem("ultimo_usuario_registrado");
-            if (ultimo && ultimo.trim()) return ultimo.trim();
-        } catch (_) {}
-
-        return "";
+        const ultimo = this.leerTextoSeguro("ultimo_usuario_registrado", "");
+        return ultimo.trim() ? ultimo.trim() : "";
     }
 
     obtenerUsuarioDespedida() {
-        try {
-            const despedida = localStorage.getItem("ultimo_usuario_despedida");
-            if (despedida && despedida.trim()) return despedida.trim();
-        } catch (_) {}
-        return this.obtenerUsuarioRegistrado() || "Usuario";
+        const despedida = this.leerTextoSeguro("ultimo_usuario_despedida", "");
+        return despedida.trim() ? despedida.trim() : (this.obtenerUsuarioRegistrado() || "Usuario");
     }
 
     mostrarErrorLogin(texto) {
@@ -126,7 +143,6 @@ class ModuloLogin extends BaseSistema {
             "10minutemail.com", "guerrillamail.com", "yopmail.com", "asdf.com",
             "qwerty.com", "abc.com", "xyz.com", "ninguno.com", "no.com", "sin.com"
         ];
-
         if (dominiosFalsos.includes(dominio)) {
             return { valido: false, motivo: "No se permiten correos de prueba o dominios ficticios." };
         }
@@ -144,24 +160,27 @@ class ModuloLogin extends BaseSistema {
         return { valido: true, correo: limpio };
     }
 
+    alternarModal(modalEl, visible, focoEl = null) {
+        if (!modalEl) return;
+        modalEl.classList.toggle("hidden", !visible);
+        modalEl.classList.toggle("flex", visible);
+        if (visible && focoEl) {
+            setTimeout(() => focoEl.focus(), 50);
+        }
+    }
+
     abrirModal() {
         if (!this.formRegistro || !this.modalRegistro) return;
         this.formRegistro.reset();
-        this.modalRegistro.classList.remove("hidden");
-        this.modalRegistro.classList.add("flex");
-        document.getElementById("regCorreo")?.focus();
+        this.alternarModal(this.modalRegistro, true, document.getElementById("regCorreo"));
     }
 
     cerrarModal() {
-        if (!this.modalRegistro) return;
-        this.modalRegistro.classList.add("hidden");
-        this.modalRegistro.classList.remove("flex");
+        this.alternarModal(this.modalRegistro, false);
     }
 
     cerrarModalAprobar() {
-        if (!this.modalAprobar) return;
-        this.modalAprobar.classList.add("hidden");
-        this.modalAprobar.classList.remove("flex");
+        this.alternarModal(this.modalAprobar, false);
     }
 
     activarVueltaLogo() {
@@ -228,9 +247,8 @@ class ModuloLogin extends BaseSistema {
         }
 
         if (vieneDeSalir) {
-            const nombreDespedida = this.obtenerUsuarioDespedida();
             if (this.splashEstado) {
-                this.splashEstado.textContent = ModuloLogin.FRASES_DESPEDIDA[idxDespedida](nombreDespedida);
+                this.splashEstado.textContent = ModuloLogin.FRASES_DESPEDIDA[idxDespedida](this.obtenerUsuarioDespedida());
             }
             this.btnEntrarLogin?.classList.remove("hidden");
             this.btnSaltarRegistro?.classList.add("hidden");
@@ -265,13 +283,11 @@ class ModuloLogin extends BaseSistema {
 
     completarIngreso(usuarioData, debeCambiarClave) {
         const rolReal = ModuloLogin.ROLES_VALIDOS.includes(usuarioData.rol) ? usuarioData.rol : "usuario";
-        try {
-            localStorage.setItem("sesion_activa", "true");
-            if (usuarioData.user) {
-                localStorage.setItem("ultimo_usuario_registrado", usuarioData.user);
-                localStorage.setItem("ultimo_usuario_despedida", usuarioData.user);
-            }
-        } catch (_) {}
+        this.guardarTextoSeguro("sesion_activa", "true");
+        if (usuarioData.user) {
+            this.guardarTextoSeguro("ultimo_usuario_registrado", usuarioData.user);
+            this.guardarTextoSeguro("ultimo_usuario_despedida", usuarioData.user);
+        }
 
         this.guardarDato("sesion_usuario", {
             user: usuarioData.user,
@@ -327,10 +343,15 @@ class ModuloLogin extends BaseSistema {
             }
         });
 
+        window.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && this.splashOverlay && !this.splashOverlay.classList.contains("is-hidden")) {
+                this.forzarOcultarSplash("login");
+            }
+        });
+
         this.logoEscenario?.addEventListener("click", (e) => {
             e.preventDefault();
-            const tieneCuenta = Boolean(this.obtenerUsuarioRegistrado());
-            this.avanzarDesdeSplash(tieneCuenta ? "login" : "registro", true);
+            this.avanzarDesdeSplash(this.obtenerUsuarioRegistrado() ? "login" : "registro", true);
         });
         this.btnEntrarLogin?.addEventListener("click", (e) => {
             e.preventDefault();
@@ -356,7 +377,6 @@ class ModuloLogin extends BaseSistema {
                 alert("⚠ Token de aprobación no encontrado.");
                 return;
             }
-
             if (!usuarioAsignado) {
                 alert("⚠ No se pudo obtener un nombre de usuario desde el correo.");
                 return;
@@ -369,10 +389,7 @@ class ModuloLogin extends BaseSistema {
 
             const { ok, data } = await this.pedirJson("/api/usuarios/aprobar", {
                 method: "POST",
-                body: JSON.stringify({
-                    token: this.tokenAprobacionActual,
-                    usuario: usuarioAsignado
-                })
+                body: JSON.stringify({ token: this.tokenAprobacionActual, usuario: usuarioAsignado })
             });
 
             if (this.btnConfirmarAprobar) {
@@ -385,9 +402,7 @@ class ModuloLogin extends BaseSistema {
                 return;
             }
 
-            try {
-                localStorage.setItem("ultimo_usuario_registrado", usuarioAsignado);
-            } catch (_) {}
+            this.guardarTextoSeguro("ultimo_usuario_registrado", usuarioAsignado);
             this.cerrarModalAprobar();
             window.history.replaceState({}, document.title, window.location.pathname);
             alert(`✔ ${data.mensaje}`);
@@ -402,33 +417,24 @@ class ModuloLogin extends BaseSistema {
 
             const { ok, data } = await this.pedirJson("/api/usuarios/login", {
                 method: "POST",
-                body: JSON.stringify({
-                    usuario: userIngresado,
-                    contrasena: passIngresado
-                })
+                body: JSON.stringify({ usuario: userIngresado, contrasena: passIngresado })
             });
 
             if (!ok && !data.status) {
                 this.mostrarErrorLogin(`⚠ ${data.mensaje || "No se pudo conectar con el servidor."}`);
                 return;
             }
-
             if (data.motivo === "inactivo" || Number(data.activo) === 0) {
                 this.mostrarErrorLogin("⚠ Usuario no activo.");
                 return;
             }
-
             if (!ok || data.status !== "success" || Number(data.activo) !== 1) {
                 this.mostrarErrorLogin("⚠ Credenciales incorrectas.");
                 return;
             }
 
             const rolReal = ModuloLogin.ROLES_VALIDOS.includes(data.rol) ? data.rol : "usuario";
-            this.completarIngreso({
-                user: data.usuario,
-                email: data.correo,
-                rol: rolReal
-            }, data.debeCambiarClave === true);
+            this.completarIngreso({ user: data.usuario, email: data.correo, rol: rolReal }, data.debeCambiarClave === true);
         });
 
         this.formRegistro?.addEventListener("submit", async (e) => {
@@ -441,7 +447,6 @@ class ModuloLogin extends BaseSistema {
                 alert(`⚠ ${validacionCorreo.motivo}`);
                 return;
             }
-
             if (!ModuloLogin.ROLES_VALIDOS.includes(nuevoRol)) {
                 alert("⚠ Seleccione un rol válido (administrador, usuario o lector).");
                 return;
@@ -454,10 +459,7 @@ class ModuloLogin extends BaseSistema {
 
             const { ok, data } = await this.pedirJson("/api/usuarios/registro", {
                 method: "POST",
-                body: JSON.stringify({
-                    correo: validacionCorreo.correo,
-                    rol: nuevoRol
-                })
+                body: JSON.stringify({ correo: validacionCorreo.correo, rol: nuevoRol })
             });
 
             if (this.btnSolicitar) {
@@ -470,9 +472,7 @@ class ModuloLogin extends BaseSistema {
                 return;
             }
 
-            try {
-                localStorage.setItem("ultimo_usuario_registrado", this.derivarUsuarioDesdeCorreo(validacionCorreo.correo));
-            } catch (_) {}
+            this.guardarTextoSeguro("ultimo_usuario_registrado", this.derivarUsuarioDesdeCorreo(validacionCorreo.correo));
             this.cerrarModal();
             alert(`✔ Solicitud enviada para "${validacionCorreo.correo}" con rol "${nuevoRol}". Queda pendiente de aprobación.`);
         });
@@ -505,11 +505,7 @@ class ModuloLogin extends BaseSistema {
                 this.mostrarErrorLogin(`⚠ ${data.mensaje || "El enlace de activación no es válido o ya fue usado."}`);
             } else {
                 alert(`✔ ${data.mensaje || "Cuenta activada en MySQL."}`);
-                this.completarIngreso({
-                    user: data.usuario,
-                    email: data.correo,
-                    rol: data.rol
-                }, data.debeCambiarClave !== false);
+                this.completarIngreso({ user: data.usuario, email: data.correo, rol: data.rol }, data.debeCambiarClave !== false);
                 return;
             }
         }
@@ -528,9 +524,7 @@ class ModuloLogin extends BaseSistema {
                 this.formAprobar?.reset();
                 if (this.aprUsuario) this.aprUsuario.value = this.derivarUsuarioDesdeCorreo(data.correo);
                 if (this.aprContrasena) this.aprContrasena.value = data.contrasenaTemporal || "";
-                this.modalAprobar?.classList.remove("hidden");
-                this.modalAprobar?.classList.add("flex");
-                this.btnConfirmarAprobar?.focus();
+                this.alternarModal(this.modalAprobar, true, this.btnConfirmarAprobar);
             }
         }
     }
@@ -541,74 +535,3 @@ document.addEventListener("DOMContentLoaded", () => {
     window.moduloLogin = moduloLogin;
     moduloLogin.iniciar();
 });
-
-(function () {
-    function pasarAlLogin() {
-        const splash = document.getElementById("splashLogoOverlay");
-        if (splash) {
-            splash.classList.add("is-hidden");
-            splash.style.setProperty("display", "none", "important");
-            splash.style.setProperty("opacity", "0", "important");
-            splash.style.setProperty("pointer-events", "none", "important");
-        }
-        const modalReg = document.getElementById("modalRegistro");
-        if (modalReg) {
-            modalReg.classList.add("hidden");
-            modalReg.classList.remove("flex");
-        }
-        const userInput = document.getElementById("usuario");
-        if (userInput) {
-            userInput.disabled = false;
-            userInput.focus();
-        }
-        const passInput = document.getElementById("password");
-        if (passInput) passInput.disabled = false;
-    }
-
-    function pasarARegistro() {
-        pasarAlLogin();
-        const modalReg = document.getElementById("modalRegistro");
-        const formReg = document.getElementById("formRegistro");
-        if (formReg) formReg.reset();
-        if (modalReg) {
-            modalReg.classList.remove("hidden");
-            modalReg.style.setProperty("display", "flex", "important");
-            modalReg.classList.add("flex");
-        }
-        setTimeout(() => document.getElementById("regCorreo")?.focus(), 50);
-    }
-
-    document.addEventListener("click", (e) => {
-        const target = e.target instanceof Element ? e.target : null;
-        if (!target) return;
-
-        if (target.closest("#btnEntrarLogin")) {
-            e.preventDefault();
-            e.stopPropagation();
-            pasarAlLogin();
-            return;
-        }
-
-        if (target.closest("#btnSaltarRegistro") || target.closest("#btnRegistrar")) {
-            e.preventDefault();
-            e.stopPropagation();
-            pasarARegistro();
-            return;
-        }
-
-        if (target.closest("#btnCerrarModal") || target.closest("#btnCancelarRegistro")) {
-            const modalReg = document.getElementById("modalRegistro");
-            if (modalReg) {
-                modalReg.classList.add("hidden");
-                modalReg.classList.remove("flex");
-                modalReg.style.removeProperty("display");
-            }
-        }
-    }, true);
-
-    window.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
-            pasarAlLogin();
-        }
-    });
-})();

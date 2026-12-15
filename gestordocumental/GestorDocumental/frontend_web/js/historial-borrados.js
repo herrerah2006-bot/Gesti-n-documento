@@ -13,7 +13,6 @@ function purgarHistorialCada24Horas() {
         hist = [];
     }
 
-    // Filtra registros con más de 24 horas (si un registro antiguo no tiene id numérico válido, se conserva salvo que pase un ciclo completo)
     const filtrados = hist.filter((item) => {
         if (!item) return false;
         const marcaTiempo = typeof item.id === "number" && item.id > 1000000000000
@@ -30,10 +29,9 @@ function purgarHistorialCada24Horas() {
     localStorage.setItem(CLAVE_ULTIMA_LIMPIEZA_HISTORIAL, String(ahora));
 }
 
-// Ejecutar al cargar el DOM y revisar periódicamente mientras la página esté abierta
 document.addEventListener("DOMContentLoaded", () => {
     purgarHistorialCada24Horas();
-    setInterval(purgarHistorialCada24Horas, 60 * 60 * 1000); // Revisa cada 1 hora
+    setInterval(purgarHistorialCada24Horas, 60 * 60 * 1000);
 });
 
 window.addEventListener("pageshow", purgarHistorialCada24Horas);

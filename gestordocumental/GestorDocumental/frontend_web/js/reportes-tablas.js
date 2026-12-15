@@ -63,6 +63,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     let registrosMysql = [];
     const idsSeleccionados = new Set();
 
+    function notificarCambioAControlTiempos(listaActual = registrosMysql) {
+        try {
+            localStorage.setItem("contratos_indexados", JSON.stringify(Array.isArray(listaActual) ? listaActual : []));
+        } catch {}
+        try {
+            window.dispatchEvent(new Event("reportes_actualizados"));
+        } catch {}
+    }
+
     const escaparCelda = (v) => String(v ?? "")
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
@@ -167,6 +176,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             registrosCrudosMysql = lista.map((r) => normalizarRegistroMysql(r, buscarRespaldoLocalPorFila(r)));
             enriquecerHorasRegistros();
             sincronizarConteoConIndexamiento(registrosMysql, nombreMostrar);
+            try { localStorage.setItem("contratos_indexados", JSON.stringify(registrosMysql)); } catch {}
             if (estadoMysql) {
                 estadoMysql.textContent = `MySQL conectado (${registrosMysql.length} registros)`;
                 estadoMysql.className = "text-[11px] text-emerald-700 font-medium";
@@ -234,6 +244,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             };
             enriquecerHorasRegistros();
             sincronizarConteoConIndexamiento(registrosMysql, nombreMostrar);
+            notificarCambioAControlTiempos(registrosMysql);
             renderizarTabla();
         }
     }
@@ -274,6 +285,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             emitirEventoBorradoFila(item, nombreMostrar);
             guardarHistorial("fila", `Reporte fila ${folioStr || ""} (${clienteStr || ""})`, item, nombreMostrar, rol);
             await cargarRegistrosDesdeMysql();
+            notificarCambioAControlTiempos(registrosMysql);
             alert("✔ Fila eliminada de MySQL y registrada en el historial.");
         });
 
@@ -354,8 +366,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     inicializarEventosModales({
         puedeGestionarFilas,
-        onGuardadoEdicion: cargarRegistrosDesdeMysql,
-        onRecargar: cargarRegistrosDesdeMysql
+        onGuardadoEdicion: async () => {
+            await cargarRegistrosDesdeMysql();
+            notificarCambioAControlTiempos(registrosMysql);
+        },
+        onRecargar: async () => {
+            await cargarRegistrosDesdeMysql();
+            notificarCambioAControlTiempos(registrosMysql);
+        }
     });
 
     btnEditarSeleccionadas?.addEventListener("click", () => {
@@ -455,6 +473,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             alert("⚠ Ocurrió un error al eliminar todos los registros en MySQL.");
             idsSeleccionados.clear();
             await cargarRegistrosDesdeMysql();
+            notificarCambioAControlTiempos(registrosMysql);
             return;
         }
 
@@ -462,6 +481,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         guardarHistorial("tabla", `Limpieza total de registros indexados (${borradosExitosos.length} contratos)`, borradosExitosos, nombreMostrar, rol);
         idsSeleccionados.clear();
         await cargarRegistrosDesdeMysql();
+        notificarCambioAControlTiempos(registrosMysql);
         alert("✔ ¡Registros eliminados de MySQL, contador SÍ notificado y respaldados en el historial!");
     });
 

@@ -7,21 +7,14 @@ class BaseSistema {
     }
 
     obtenerUrlBackend() {
-        try {
-            if (typeof window.obtenerUrlBaseBackend === "function") {
-                const u = window.obtenerUrlBaseBackend();
-                if (u && String(u).trim()) return String(u).trim().replace(/\/+$/, "");
-            }
-        } catch (_) {}
-
         if (typeof window.URL_BACKEND === "string" && window.URL_BACKEND.trim()) {
             return window.URL_BACKEND.trim().replace(/\/+$/, "");
         }
 
-        try {
-            const guardada = localStorage.getItem("url_backend");
-            if (guardada && guardada.trim()) return guardada.trim().replace(/\/+$/, "");
-        } catch (_) {}
+        const guardada = this.leerTexto("url_backend", "");
+        if (guardada && guardada.trim()) {
+            return guardada.trim().replace(/\/+$/, "");
+        }
 
         if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
             return "http://localhost:3000";
@@ -86,6 +79,94 @@ class BaseSistema {
             return false;
         }
     }
+
+    leerTexto(clave, defecto = "") {
+        try {
+            const raw = localStorage.getItem(clave);
+            return raw !== null ? raw : defecto;
+        } catch (_) {
+            return defecto;
+        }
+    }
+
+    guardarTexto(clave, valor) {
+        try {
+            localStorage.setItem(clave, String(valor ?? ""));
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    borrarClave(clave) {
+        try {
+            localStorage.removeItem(clave);
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    obtenerSesion() {
+        const sesion = this.leerDato("sesion_usuario", null);
+        return sesion && typeof sesion === "object" ? sesion : null;
+    }
+
+    obtenerUsuarioActual(defecto = "desconocido") {
+        const sesion = this.obtenerSesion();
+        const usuario = sesion && (sesion.user || sesion.usuario || sesion.correo || sesion.email);
+        return usuario && String(usuario).trim() ? String(usuario).trim() : defecto;
+    }
+
+    obtenerRolActual(defecto = null) {
+        const sesion = this.obtenerSesion();
+        return sesion && sesion.rol ? sesion.rol : defecto;
+    }
+
+    esAdmin() {
+        return String(this.obtenerRolActual("")).toLowerCase() === "administrador";
+    }
+
+    sanitizarParte(valor) {
+        return String(valor || "")
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]/g, "_");
+    }
+
+    generarId(prefijo = "id") {
+        return `${prefijo}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+
+    obtenerFechaIso(fechaRef = new Date()) {
+        const anio = fechaRef.getFullYear();
+        const mes = String(fechaRef.getMonth() + 1).padStart(2, "0");
+        const dia = String(fechaRef.getDate()).padStart(2, "0");
+        return `${anio}-${mes}-${dia}`;
+    }
+
+    obtenerFechaLatam(fechaRef = new Date()) {
+        const dia = String(fechaRef.getDate()).padStart(2, "0");
+        const mes = String(fechaRef.getMonth() + 1).padStart(2, "0");
+        const anio = fechaRef.getFullYear();
+        return `${dia}/${mes}/${anio}`;
+    }
+
+    obtenerFechaSql(fechaRef = new Date()) {
+        const horas = String(fechaRef.getHours()).padStart(2, "0");
+        const minutos = String(fechaRef.getMinutes()).padStart(2, "0");
+        const segundos = String(fechaRef.getSeconds()).padStart(2, "0");
+        return `${this.obtenerFechaIso(fechaRef)} ${horas}:${minutos}:${segundos}`;
+    }
+
+    ponerTexto(idElemento, valor) {
+        const el = document.getElementById(idElemento);
+        if (!el) return false;
+        el.textContent = String(valor ?? "");
+        return true;
+    }
 }
 
 window.BaseSistema = BaseSistema;
+window.baseSistema = new BaseSistema("sistema");
+window.obtenerUrlBaseBackend = () => window.baseSistema.obtenerUrlBackend();

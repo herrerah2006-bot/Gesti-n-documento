@@ -1289,29 +1289,69 @@ app.delete('/api/control-tiempos/:id', async (req, res) => {
 });
 
 // 8. Google Drive (carpetas y PDFs desde el servidor)
-app.get('/api/drive/listar', async (req, res) => {
-  const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO).trim();
+async function listarTodosLosArchivosDrive(drive, q, fields) {
+  const todos = [];
+  let pageToken = undefined;
 
-  try {
-    const drive = crearClienteDrive();
-    const q = `'${folderId}' in parents and trashed = false and (mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/pdf')`;
-
+  do {
     const respuesta = await conTimeout(
       drive.files.list({
         q,
-        fields: 'files(id, name, mimeType)',
+        fields: `nextPageToken, ${fields}`,
         orderBy: 'folder,name',
         pageSize: 100,
+        pageToken,
         supportsAllDrives: true,
         includeItemsFromAllDrives: true,
       }),
       15000,
-      'Timeout al listar carpeta de Google Drive.'
+      'Timeout al consultar Google Drive.'
+    );
+
+    if (Array.isArray(respuesta.data?.files)) {
+      todos.push(...respuesta.data.files);
+    }
+    pageToken = respuesta.data?.nextPageToken || undefined;
+  } while (pageToken);
+
+  return todos;
+}
+
+function normalizarArchivosDrive(rawFiles) {
+  return (rawFiles || []).map((f) => {
+    if (f.mimeType === 'application/vnd.google-apps.shortcut' && f.shortcutDetails?.targetId) {
+      return {
+        id: f.shortcutDetails.targetId,
+        name: f.name,
+        mimeType: f.shortcutDetails.targetMimeType || 'application/pdf',
+      };
+    }
+    return {
+      id: f.id,
+      name: f.name,
+      mimeType: f.mimeType,
+    };
+  });
+}
+
+app.get('/api/drive/listar', async (req, res) => {
+  const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO)
+    .trim()
+    .replace(/'/g, "\\'");
+
+  try {
+    const drive = crearClienteDrive();
+    const q = `'${folderId}' in parents and trashed = false`;
+
+    const rawFiles = await listarTodosLosArchivosDrive(
+      drive,
+      q,
+      'files(id, name, mimeType, shortcutDetails)'
     );
 
     return res.status(200).json({
       status: 'success',
-      files: respuesta.data.files || [],
+      files: normalizarArchivosDrive(rawFiles),
     });
   } catch (err) {
     console.error('❌ [GET /api/drive/listar] Error:', err.message);
@@ -1323,27 +1363,27 @@ app.get('/api/drive/listar', async (req, res) => {
 });
 
 app.get('/api/drive/pdfs', async (req, res) => {
-  const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO).trim();
+  const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO)
+    .trim()
+    .replace(/'/g, "\\'");
 
   try {
     const drive = crearClienteDrive();
-    const q = `'${folderId}' in parents and mimeType = 'application/pdf' and trashed = false`;
+    const q = `'${folderId}' in parents and trashed = false`;
 
-    const respuesta = await conTimeout(
-      drive.files.list({
-        q,
-        fields: 'files(id, name, mimeType)',
-        pageSize: 100,
-        supportsAllDrives: true,
-        includeItemsFromAllDrives: true,
-      }),
-      15000,
-      'Timeout al obtener PDFs de Google Drive.'
+    const rawFiles = await listarTodosLosArchivosDrive(
+      drive,
+      q,
+      'files(id, name, mimeType, shortcutDetails)'
+    );
+
+    const files = normalizarArchivosDrive(rawFiles).filter(
+      (f) => f.mimeType !== 'application/vnd.google-apps.folder'
     );
 
     return res.status(200).json({
       status: 'success',
-      files: respuesta.data.files || [],
+      files,
     });
   } catch (err) {
     console.error('❌ [GET /api/drive/pdfs] Error:', err.message);
