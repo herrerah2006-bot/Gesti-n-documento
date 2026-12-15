@@ -18,7 +18,7 @@
     <link rel="stylesheet" href="css/inicio.css">
 </head>
 
-<body class="bg-slate-100 h-screen flex flex-col overflow-hidden text-xs">
+<body class="bg-slate-100 h-screen flex flex-col overflow-hidden text-xs" style="display: none;">
 
     <header class="bg-slate-800 text-white h-10 flex items-center justify-between px-6 shrink-0">
         <div class="flex space-x-6">
@@ -29,11 +29,11 @@
                 class="bg-slate-700 hover:bg-slate-600 text-gray-200 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer">
                 Cambiar clave
             </button>
-            <span id="headerUsuarioTexto" class="text-gray-300 text-[11px]">Usuario</span>
+            <span id="headerUsuarioTexto" class="text-gray-300 text-[11px]"></span>
             <span id="headerRolBadge"
-                class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-gray-200">rol</span>
+                class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-gray-200"></span>
             <div id="headerInicialAvatar"
-                class="w-6 h-6 bg-indigo-600 rounded-full flex items-center justify-center font-bold text-xs">U</div>
+                class="w-6 h-6 bg-indigo-600 rounded-full flex items-center justify-center font-bold text-xs"></div>
         </div>
     </header>
 
@@ -256,6 +256,7 @@
         </div>
     </div>
 
+    <script src="js/seguridad-central.js"></script>
     <script src="js/nav.js"></script>
     <script src="js/indexamiento-storage.js"></script>
     <script src="js/indexamiento-contadores.js"></script>
@@ -265,6 +266,7 @@
     <script src="js/indexamiento.js"></script>
     <script src="./js/ai-extractor.js"></script>
     <script src="js/vigilante-sistema.js"></script>
+    <script src="js/historial-borrados.js"></script>
 
     <script>
         (function () {
@@ -473,6 +475,47 @@
     </script>
 
     <script>
+        const ROLES_PERMITIDOS = ["administrador", "usuario", "lector"];
+        const URL_BACKEND_INICIO = "https://gesti-n-documento.onrender.com";
+
+        function redirigirALogin() {
+            window.location.replace("login.html");
+        }
+
+        async function verificarSesionServidor() {
+            try {
+                if (window.seguridadCentral && typeof window.seguridadCentral.consultarSesionReal === "function") {
+                    const s = await window.seguridadCentral.consultarSesionReal();
+                    if (s && s.usuario && ROLES_PERMITIDOS.includes(s.rol)) {
+                        return {
+                            user: String(s.usuario).trim(),
+                            email: s.correo || "",
+                            rol: String(s.rol).trim(),
+                            debeCambiarClave: Boolean(s.debeCambiarClave)
+                        };
+                    }
+                }
+
+                const resp = await fetch(`${URL_BACKEND_INICIO}/api/auth/sesion`, {
+                    method: "GET",
+                    credentials: "include"
+                });
+                if (!resp.ok) return null;
+                const data = await resp.json().catch(() => null);
+                if (!data || !data.autenticado || !data.usuario || !ROLES_PERMITIDOS.includes(data.rol)) {
+                    return null;
+                }
+                return {
+                    user: String(data.usuario).trim(),
+                    email: data.correo || "",
+                    rol: String(data.rol).trim(),
+                    debeCambiarClave: Boolean(data.debeCambiarClave)
+                };
+            } catch (_) {
+                return null;
+            }
+        }
+
         document.getElementById("btnImportar")?.addEventListener("click", (e) => {
             e.preventDefault();
             if (typeof iniciarImportacionDrive === "function") {
@@ -480,38 +523,28 @@
             }
         });
 
-        document.addEventListener("DOMContentLoaded", () => {
+        document.addEventListener("DOMContentLoaded", async () => {
+            const sesion = await verificarSesionServidor();
+            if (!sesion) {
+                redirigirALogin();
+                return;
+            }
+
+            document.body.style.display = "flex";
+            window.sesionActivaServidor = sesion;
+
             try { new AIExtractorButton('.metadata-header'); } catch { }
 
-            let sesion = null;
-            try { sesion = JSON.parse(localStorage.getItem("sesion_usuario")); } catch { }
-
-            const rol = sesion && sesion.rol ? sesion.rol : "lector";
+            const rol = sesion.rol;
             const esAdmin = rol === "administrador";
             const esLector = rol === "lector";
-            const nombreMostrar = sesion && sesion.user ? sesion.user : "Usuario";
+            const nombreMostrar = sesion.user;
 
             document.getElementById("headerUsuarioTexto").textContent = nombreMostrar;
             document.getElementById("headerRolBadge").textContent = rol;
-            document.getElementById("headerInicialAvatar").textContent = nombreMostrar.charAt(0).toUpperCase() || "U";
+            document.getElementById("headerInicialAvatar").textContent = nombreMostrar.charAt(0).toUpperCase();
 
-            function obtenerClaveUsuarioActual() {
-                if (window.IndexamientoStorage && typeof window.IndexamientoStorage.obtenerClaveUsuarioActual === "function") {
-                    return window.IndexamientoStorage.obtenerClaveUsuarioActual();
-                }
-                try {
-                    const u = sesion && (sesion.user || sesion.usuario)
-                        ? String(sesion.user || sesion.usuario).trim().toLowerCase()
-                        : "invitado";
-                    return u.replace(/[^a-z0-9_-]/g, "_");
-                } catch {
-                    return "invitado";
-                }
-            }
-
-            const claveActualUsuario = obtenerClaveUsuarioActual();
-
-            function liberarMemoriaVisorYCola(claveUsuario) {
+            function liberarMemoriaVisorYCola() {
                 if (Array.isArray(window.listaDeArchivos)) {
                     window.listaDeArchivos.forEach(doc => {
                         if (doc && typeof doc.url === "string" && doc.url.startsWith("blob:")) {
@@ -521,21 +554,8 @@
                     window.listaDeArchivos.length = 0;
                 }
 
-                try {
-                    localStorage.removeItem("lista_de_archivos_sesion");
-                    if (claveUsuario) {
-                        localStorage.removeItem(`lista_de_archivos_sesion_${claveUsuario}`);
-                    }
-                    sessionStorage.removeItem("lista_de_archivos_sesion");
-                    if (claveUsuario) {
-                        sessionStorage.removeItem(`lista_de_archivos_sesion_${claveUsuario}`);
-                    }
-                } catch { }
-
                 const formIdx = document.getElementById("formIndexacion");
-                if (formIdx) {
-                    formIdx.reset();
-                }
+                if (formIdx) formIdx.reset();
 
                 const listaDocs = document.getElementById("listaDocumentos");
                 if (listaDocs) listaDocs.innerHTML = "";
@@ -557,11 +577,10 @@
             }
 
             const marcaSesionAnterior = sessionStorage.getItem("ultimo_usuario_indexamiento");
-            const esCuentaNueva = Boolean(sesion && sesion.debeCambiarClave);
-            if (esCuentaNueva || (marcaSesionAnterior && marcaSesionAnterior !== claveActualUsuario)) {
-                liberarMemoriaVisorYCola(claveActualUsuario);
+            if (sesion.debeCambiarClave || (marcaSesionAnterior && marcaSesionAnterior !== nombreMostrar)) {
+                liberarMemoriaVisorYCola();
             }
-            sessionStorage.setItem("ultimo_usuario_indexamiento", claveActualUsuario);
+            sessionStorage.setItem("ultimo_usuario_indexamiento", nombreMostrar);
 
             window.addEventListener("beforeunload", () => {
                 if (Array.isArray(window.listaDeArchivos)) {
@@ -585,23 +604,9 @@
             const tituloModalClaveApp = document.getElementById("tituloModalClaveApp");
             const subtituloModalClaveApp = document.getElementById("subtituloModalClaveApp");
 
-            let obligarCambio = Boolean(sesion && sesion.debeCambiarClave);
-
-            function obtenerUrlBaseBackend() {
-                if (typeof window.obtenerUrlBaseBackend === "function") {
-                    return window.obtenerUrlBaseBackend();
-                }
-                if (window.location.protocol === "http:" || window.location.protocol === "https:") {
-                    return window.location.origin;
-                }
-                return "https://gesti-n-documento.onrender.com";
-            }
+            let obligarCambio = Boolean(sesion.debeCambiarClave);
 
             function abrirModalClaveApp(esObligatorio) {
-                if (!sesion || !sesion.user) {
-                    alert("⚠ No hay una sesión activa para cambiar contraseña.");
-                    return;
-                }
                 obligarCambio = Boolean(esObligatorio);
                 formClaveApp.reset();
                 appCambioUsuario.value = sesion.user;
@@ -630,7 +635,6 @@
 
             formClaveApp?.addEventListener("submit", async (e) => {
                 e.preventDefault();
-                if (!sesion || !sesion.user) return;
 
                 const claveActual = appCambioClaveActual.value.trim();
                 const nuevaClave = appCambioClaveNueva.value.trim();
@@ -650,9 +654,10 @@
                 btnGuardarClaveApp.textContent = "Guardando...";
 
                 try {
-                    const resp = await fetch(`${obtenerUrlBaseBackend()}/api/usuarios/cambiar-clave`, {
+                    const resp = await fetch(`${URL_BACKEND_INICIO}/api/usuarios/cambiar-clave`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
+                        credentials: "include",
                         body: JSON.stringify({
                             usuario: sesion.user,
                             claveActual: claveActual,
@@ -668,7 +673,6 @@
 
                     obligarCambio = false;
                     sesion.debeCambiarClave = false;
-                    localStorage.setItem("sesion_usuario", JSON.stringify(sesion));
                     modalClaveApp.classList.add("hidden");
                     modalClaveApp.classList.remove("flex");
                     btnCerrarModalClaveApp.classList.remove("hidden");
@@ -695,14 +699,13 @@
                 const nodoUsuario = textos.find((el) => {
                     if (el.children.length > 0) return false;
                     const t = (el.textContent || "").trim();
-                    return t === nombreMostrar || (sesion && (t === sesion.user || t === sesion.usuario));
+                    return t === nombreMostrar || t === sesion.user;
                 });
 
                 if (!nodoUsuario || !nodoUsuario.parentElement) return;
 
                 const cajaOriginal = nodoUsuario.parentElement;
-                const textoRol = (rol || "usuario").trim();
-                const inicial = (String(nombreMostrar || "U").trim().charAt(0) || "U").toUpperCase();
+                const inicial = nombreMostrar.charAt(0).toUpperCase();
 
                 const card = document.createElement("div");
                 card.id = "tarjetaUsuarioMenu";
@@ -718,13 +721,13 @@
                             <span class="menu-user-name">${nombreMostrar}</span>
                             <span class="menu-user-role-wrap">
                                 <span class="menu-user-dot"></span>
-                                <span class="menu-user-role">${textoRol}</span>
+                                <span class="menu-user-role">${rol}</span>
                             </span>
                         </div>
                         <span class="menu-user-chevron">▾</span>
                     </div>
                     <div class="menu-user-dropdown">
-                        <div class="menu-user-meta">Sesión activa · ${textoRol}</div>
+                        <div class="menu-user-meta">Sesión activa · ${rol}</div>
                         <button type="button" id="btnAccionClaveMenu" class="menu-user-btn">Cambiar contraseña</button>
                     </div>
                 `;
@@ -790,80 +793,9 @@
                 aviso.textContent = "Modo Usuario: operación de indexación habilitada.";
             }
 
-            function guardarHistorial(tipo, detalle, datos) {
-                const hist = JSON.parse(localStorage.getItem("historial_borrados")) || [];
-                hist.unshift({
-                    id: Date.now(),
-                    origen: "indexamiento",
-                    tipo,
-                    detalle,
-                    usuario: nombreMostrar,
-                    rol,
-                    fecha: new Date().toLocaleString(),
-                    datos
-                });
-                if (hist.length > 50) hist.length = 50;
-                localStorage.setItem("historial_borrados", JSON.stringify(hist));
-            }
-
             const modalHist = document.getElementById("modalHistorialIndex");
-            function renderHistorialIndex() {
-                const cont = document.getElementById("listaHistorialIndex");
-                const hist = JSON.parse(localStorage.getItem("historial_borrados")) || [];
-                if (hist.length === 0) {
-                    cont.innerHTML = `<p class="text-center text-gray-500 py-6">No hay registros en el historial de borrados.</p>`;
-                    return;
-                }
-                cont.innerHTML = hist.map(item => `
-                    <div class="border rounded p-2.5 bg-slate-50 flex items-center justify-between gap-2">
-                        <div>
-                            <div class="font-bold text-slate-800">[${item.tipo.toUpperCase()}] ${item.detalle}</div>
-                            <div class="text-[10px] text-gray-500">Por: ${item.usuario} (${item.rol}) — ${item.fecha}</div>
-                        </div>
-                        <button type="button" data-id="${item.id}"
-                            class="btn-restaurar-idx px-2.5 py-1 bg-emerald-600 text-white rounded text-[10px] font-semibold hover:bg-emerald-500 cursor-pointer">
-                            Restaurar
-                        </button>
-                    </div>
-                `).join("");
-
-                cont.querySelectorAll(".btn-restaurar-idx").forEach(btn => {
-                    btn.addEventListener("click", () => {
-                        const idNum = Number(btn.getAttribute("data-id"));
-                        const histActual = JSON.parse(localStorage.getItem("historial_borrados")) || [];
-                        const idx = histActual.findIndex(h => h.id === idNum);
-                        if (idx === -1) return;
-                        const entry = histActual[idx];
-                        const claveUsuario = `lista_de_archivos_sesion_${obtenerClaveUsuarioActual()}`;
-
-                        if (entry.origen === "indexamiento" && entry.tipo === "tabla" && Array.isArray(entry.datos)) {
-                            localStorage.setItem(claveUsuario, JSON.stringify(entry.datos));
-                            if (Array.isArray(window.listaDeArchivos)) {
-                                window.listaDeArchivos.splice(0, window.listaDeArchivos.length, ...entry.datos);
-                                if (typeof window.actualizarListaDocumentos === "function") {
-                                    window.actualizarListaDocumentos();
-                                }
-                            }
-                        } else if (entry.tipo === "fila" && entry.datos) {
-                            const actuales = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
-                            actuales.push(entry.datos);
-                            localStorage.setItem("contratos_indexados", JSON.stringify(actuales));
-                        } else if (entry.tipo === "tabla" && Array.isArray(entry.datos)) {
-                            const actuales = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
-                            localStorage.setItem("contratos_indexados", JSON.stringify([...actuales, ...entry.datos]));
-                        }
-
-                        histActual.splice(idx, 1);
-                        localStorage.setItem("historial_borrados", JSON.stringify(histActual));
-                        renderHistorialIndex();
-                        alert("✔ Registro restaurado con éxito.");
-                    });
-                });
-            }
-
             document.getElementById("btnAdminHistorialIndex")?.addEventListener("click", () => {
                 if (!esAdmin) return;
-                renderHistorialIndex();
                 modalHist.classList.remove("hidden");
                 modalHist.classList.add("flex");
             });
@@ -871,13 +803,9 @@
             document.getElementById("btnCerrarHistorialIndex")?.addEventListener("click", () => {
                 modalHist.classList.add("hidden");
                 modalHist.classList.remove("flex");
-                location.reload();
             });
         });
     </script>
-    <script src="js/seguridad-central.js"></script>
-    <script src="js/historial-borrados.js"></script>
-    
 
     <script>
         (function () {

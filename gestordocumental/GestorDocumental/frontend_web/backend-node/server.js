@@ -107,7 +107,6 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 const usarSsl = process.env.DB_SSL === 'true' || Boolean(process.env.DB_HOST && process.env.DB_HOST.includes('aivencloud.com'));
 
-// Pool de conexiones a MySQL usando variables de entorno (compatible con local y Aiven)
 const pool = mysql.createPool({
   host: process.env.DB_HOST || 'mysql-3d88aef6-herrerah2006-afc9.j.aivencloud.com',
   port: Number(process.env.DB_PORT || 16809),
@@ -256,7 +255,6 @@ function normalizarEntero(valor, porDefecto = 0) {
   return Number.isNaN(num) ? porDefecto : num;
 }
 
-// Soporta GOOGLE_CREDENTIALS_JSON (ideal para nube) o archivo service-account.json
 function crearClienteDrive() {
   const scopes = ['https://www.googleapis.com/auth/drive.readonly'];
 
@@ -281,7 +279,6 @@ function crearClienteDrive() {
   return google.drive({ version: 'v3', auth });
 }
 
-// Sesión y alertas de seguridad del cliente
 app.get('/api/auth/sesion', (req, res) => {
   const sesion = leerCookieSesion(req);
   if (!sesion) {
@@ -330,7 +327,6 @@ app.post('/api/seguridad/alerta-cliente', (req, res) => {
   return res.status(200).json({ status: 'ok' });
 });
 
-// Endpoint de salud para verificar conexión a MySQL en la nube
 app.get('/api/health', async (req, res) => {
   try {
     await conTimeout(pool.query('SELECT 1'), 8000, 'Timeout en consulta de salud a MySQL.');
@@ -350,7 +346,6 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-// 0. CRUD de usuarios desde MySQL para el panel de administración
 app.get('/api/usuarios', async (req, res) => {
   console.log('👥 [GET /api/usuarios] Consultando usuarios en MySQL...');
   try {
@@ -508,7 +503,6 @@ app.delete('/api/usuarios/:id', async (req, res) => {
   }
 });
 
-// 1. Registro / Solicitud de usuario (valida correo y envía enlace de aprobación al administrador)
 app.post('/api/usuarios/registro', async (req, res) => {
   limpiarSolicitudesVencidas();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
@@ -615,7 +609,6 @@ app.post('/api/usuarios/registro', async (req, res) => {
   }
 });
 
-// 2. Consultar solicitud pendiente por token
 app.get('/api/usuarios/solicitud', (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.query?.token || '').trim();
@@ -642,7 +635,6 @@ app.get('/api/usuarios/solicitud', (req, res) => {
   });
 });
 
-// 3. Aprobar solicitud: genera enlace de activación y envía credenciales al correo del solicitante
 app.post('/api/usuarios/aprobar', async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
@@ -761,7 +753,6 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
   }
 });
 
-// 3b. Activar usuario en MySQL cuando se abre el enlace de activación
 app.post('/api/usuarios/activar', async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
@@ -823,7 +814,6 @@ app.post('/api/usuarios/activar', async (req, res) => {
   }
 });
 
-// 4. Login de usuario
 async function manejarLogin(req, res) {
   const usuarioIngresado = String(req.body?.usuario || '').trim();
   const contrasenaIngresada = String(req.body?.contrasena || '').trim();
@@ -906,7 +896,6 @@ async function manejarLogin(req, res) {
 app.post('/api/usuarios/login', manejarLogin);
 app.post('/api/login', manejarLogin);
 
-// 5. Cambiar contraseña
 app.post('/api/usuarios/cambiar-clave', async (req, res) => {
   const usuario = String(req.body?.usuario || '').trim();
   const claveActual = String(req.body?.claveActual || '').trim();
@@ -959,7 +948,6 @@ app.post('/api/usuarios/cambiar-clave', async (req, res) => {
   }
 });
 
-// 6. Documentos / Contratos indexados
 app.get('/api/clientes', async (req, res) => {
   console.log('📄 [GET /api/clientes] Consultando documentos en MySQL...');
   try {
@@ -1192,7 +1180,6 @@ app.delete('/api/clientes/:id', async (req, res) => {
   }
 });
 
-// 7. Control de tiempos
 app.get('/api/control-tiempos', async (req, res) => {
   console.log('⏱ [GET /api/control-tiempos] Consultando control de tiempos...');
   try {
@@ -1399,7 +1386,6 @@ app.delete('/api/control-tiempos/:id', async (req, res) => {
   }
 });
 
-// 8. Google Drive (carpetas y PDFs desde el servidor)
 async function listarTodosLosArchivosDrive(drive, q, fields) {
   const todos = [];
   let pageToken = undefined;
@@ -1561,7 +1547,6 @@ app.get('/api/drive/archivo/:id', async (req, res) => {
   }
 });
 
-// Ruta raíz fallback
 app.get('/', (req, res) => {
   if (carpetaFrontend && fs.existsSync(path.join(carpetaFrontend, 'login.html'))) {
     return res.sendFile(path.join(carpetaFrontend, 'login.html'));

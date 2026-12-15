@@ -1,6 +1,7 @@
 class ModuloLogin extends BaseSistema {
     static ROLES_VALIDOS = ["administrador", "usuario", "lector"];
     static DESTINO_POST_LOGIN = "inicio.html";
+    static URL_BACKEND = "https://gesti-n-documento.onrender.com";
 
     static FRASES_DESPEDIDA = [
         (u) => `Gracias por tu tiempo hoy, ${u}. ¡Que tengas un lindo día!`,
@@ -61,23 +62,56 @@ class ModuloLogin extends BaseSistema {
         this.btnConfirmarAprobar = document.getElementById("btnConfirmarAprobar");
     }
 
+    obtenerUrlBackend() {
+        if (typeof window.obtenerUrlBaseBackend === "function") {
+            return window.obtenerUrlBaseBackend();
+        }
+        return ModuloLogin.URL_BACKEND;
+    }
+
     exponerHelperUrl() {
         if (typeof window.obtenerUrlBaseBackend !== "function") {
-            window.obtenerUrlBaseBackend = () => this.obtenerUrlBackend();
+            window.obtenerUrlBaseBackend = () => ModuloLogin.URL_BACKEND;
         }
     }
 
-    leerTextoSeguro(clave, defecto = "") {
-        return typeof this.leerTexto === "function"
-            ? this.leerTexto(clave, defecto)
-            : (() => {
-                try {
-                    const v = localStorage.getItem(clave);
-                    return v !== null ? v : defecto;
-                } catch (_) {
-                    return defecto;
+    async pedirApi(ruta, opciones = {}) {
+        const base = this.obtenerUrlBackend().replace(/\/+$/, "");
+        const url = ruta.startsWith("http") ? ruta : `${base}${ruta.startsWith("/") ? "" : "/"}${ruta}`;
+
+        if (typeof this.pedirJson === "function") {
+            return this.pedirJson(url, {
+                ...opciones,
+                credentials: "include",
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(opciones.headers || {})
                 }
-            })();
+            });
+        }
+
+        const resp = await fetch(url, {
+            ...opciones,
+            credentials: "include",
+            headers: {
+                "Content-Type": "application/json",
+                ...(opciones.headers || {})
+            }
+        });
+        const data = await resp.json().catch(() => ({}));
+        return { ok: resp.ok, status: resp.status, data };
+    }
+
+    leerTextoSeguro(clave, defecto = "") {
+        if (typeof this.leerTexto === "function") {
+            return this.leerTexto(clave, defecto);
+        }
+        try {
+            const v = localStorage.getItem(clave);
+            return v !== null ? v : defecto;
+        } catch (_) {
+            return defecto;
+        }
     }
 
     guardarTextoSeguro(clave, valor) {
@@ -104,17 +138,13 @@ class ModuloLogin extends BaseSistema {
     }
 
     obtenerUsuarioRegistrado() {
-        const sesion = this.leerDato("sesion_usuario", null);
-        if (sesion && (sesion.user || sesion.usuario)) {
-            return String(sesion.user || sesion.usuario).trim();
-        }
-        const ultimo = this.leerTextoSeguro("ultimo_usuario_registrado", "");
+        const ultimo = this.leerTextoSeguro("ultimo_usuario_despedida", "");
         return ultimo.trim() ? ultimo.trim() : "";
     }
 
     obtenerUsuarioDespedida() {
         const despedida = this.leerTextoSeguro("ultimo_usuario_despedida", "");
-        return despedida.trim() ? despedida.trim() : (this.obtenerUsuarioRegistrado() || "Usuario");
+        return despedida.trim() ? despedida.trim() : "Usuario";
     }
 
     mostrarErrorLogin(texto) {
@@ -281,21 +311,12 @@ class ModuloLogin extends BaseSistema {
         this.activarVueltaLogo();
     }
 
-    completarIngreso(usuarioData, debeCambiarClave) {
-        const rolReal = ModuloLogin.ROLES_VALIDOS.includes(usuarioData.rol) ? usuarioData.rol : "usuario";
-        this.guardarTextoSeguro("sesion_activa", "true");
-        if (usuarioData.user) {
-            this.guardarTextoSeguro("ultimo_usuario_registrado", usuarioData.user);
-            this.guardarTextoSeguro("ultimo_usuario_despedida", usuarioData.user);
+    completarIngreso(usuarioData) {
+        if (!usuarioData?.user || !ModuloLogin.ROLES_VALIDOS.includes(usuarioData.rol)) {
+            this.mostrarErrorLogin("⚠ El usuario no tiene un rol válido asignado en la base de datos.");
+            return;
         }
-
-        this.guardarDato("sesion_usuario", {
-            user: usuarioData.user,
-            email: usuarioData.email,
-            rol: rolReal,
-            usuarioBloqueado: true,
-            debeCambiarClave: Boolean(debeCambiarClave)
-        });
+        this.guardarTextoSeguro("ultimo_usuario_despedida", usuarioData.user);
         window.location.href = ModuloLogin.DESTINO_POST_LOGIN;
     }
 
@@ -387,7 +408,7 @@ class ModuloLogin extends BaseSistema {
                 this.btnConfirmarAprobar.textContent = "Aprobando...";
             }
 
-            const { ok, data } = await this.pedirJson("/api/usuarios/aprobar", {
+            const { ok, data } = await this.pedirApi("/api/usuarios/aprobar", {
                 method: "POST",
                 body: JSON.stringify({ token: this.tokenAprobacionActual, usuario: usuarioAsignado })
             });
@@ -402,7 +423,7 @@ class ModuloLogin extends BaseSistema {
                 return;
             }
 
-            this.guardarTextoSeguro("ultimo_usuario_registrado", usuarioAsignado);
+            this.guardarTextoSeguro("ultimo_usuario_despedida", usuarioAsignado);
             this.cerrarModalAprobar();
             window.history.replaceState({}, document.title, window.location.pathname);
             alert(`✔ ${data.mensaje}`);
@@ -415,7 +436,7 @@ class ModuloLogin extends BaseSistema {
 
             this.ocultarErrorLogin();
 
-            const { ok, data } = await this.pedirJson("/api/usuarios/login", {
+            const { ok, data } = await this.pedirApi("/api/usuarios/login", {
                 method: "POST",
                 body: JSON.stringify({ usuario: userIngresado, contrasena: passIngresado })
             });
@@ -432,9 +453,12 @@ class ModuloLogin extends BaseSistema {
                 this.mostrarErrorLogin("⚠ Credenciales incorrectas.");
                 return;
             }
+            if (!ModuloLogin.ROLES_VALIDOS.includes(data.rol)) {
+                this.mostrarErrorLogin("⚠ Cuenta sin rol válido en la base de datos.");
+                return;
+            }
 
-            const rolReal = ModuloLogin.ROLES_VALIDOS.includes(data.rol) ? data.rol : "usuario";
-            this.completarIngreso({ user: data.usuario, email: data.correo, rol: rolReal }, data.debeCambiarClave === true);
+            this.completarIngreso({ user: data.usuario, email: data.correo, rol: data.rol });
         });
 
         this.formRegistro?.addEventListener("submit", async (e) => {
@@ -457,7 +481,7 @@ class ModuloLogin extends BaseSistema {
                 this.btnSolicitar.textContent = "Enviando...";
             }
 
-            const { ok, data } = await this.pedirJson("/api/usuarios/registro", {
+            const { ok, data } = await this.pedirApi("/api/usuarios/registro", {
                 method: "POST",
                 body: JSON.stringify({ correo: validacionCorreo.correo, rol: nuevoRol })
             });
@@ -472,7 +496,7 @@ class ModuloLogin extends BaseSistema {
                 return;
             }
 
-            this.guardarTextoSeguro("ultimo_usuario_registrado", this.derivarUsuarioDesdeCorreo(validacionCorreo.correo));
+            this.guardarTextoSeguro("ultimo_usuario_despedida", this.derivarUsuarioDesdeCorreo(validacionCorreo.correo));
             this.cerrarModal();
             alert(`✔ Solicitud enviada para "${validacionCorreo.correo}" con rol "${nuevoRol}". Queda pendiente de aprobación.`);
         });
@@ -495,7 +519,7 @@ class ModuloLogin extends BaseSistema {
 
         if (activarTokenUrl) {
             this.mostrarErrorLogin("Activando cuenta y guardando en MySQL...");
-            const { ok, data } = await this.pedirJson("/api/usuarios/activar", {
+            const { ok, data } = await this.pedirApi("/api/usuarios/activar", {
                 method: "POST",
                 body: JSON.stringify({ token: activarTokenUrl })
             });
@@ -505,14 +529,14 @@ class ModuloLogin extends BaseSistema {
                 this.mostrarErrorLogin(`⚠ ${data.mensaje || "El enlace de activación no es válido o ya fue usado."}`);
             } else {
                 alert(`✔ ${data.mensaje || "Cuenta activada en MySQL."}`);
-                this.completarIngreso({ user: data.usuario, email: data.correo, rol: data.rol }, data.debeCambiarClave !== false);
+                this.completarIngreso({ user: data.usuario, email: data.correo, rol: data.rol });
                 return;
             }
         }
 
         if (tokenUrl) {
             this.tokenAprobacionActual = tokenUrl;
-            const { ok, data } = await this.pedirJson(`/api/usuarios/solicitud?token=${encodeURIComponent(tokenUrl)}`, {
+            const { ok, data } = await this.pedirApi(`/api/usuarios/solicitud?token=${encodeURIComponent(tokenUrl)}`, {
                 method: "GET"
             });
 
