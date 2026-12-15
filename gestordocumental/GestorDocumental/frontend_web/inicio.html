@@ -484,13 +484,17 @@
 
         async function verificarSesionServidor() {
             try {
-                if (window.seguridadCentral && typeof window.seguridadCentral.consultarSesionReal === "function") {
-                    const s = await window.seguridadCentral.consultarSesionReal();
-                    if (s && s.usuario && ROLES_PERMITIDOS.includes(s.rol)) {
+                if (window.seguridadCentral) {
+                    const s = typeof window.seguridadCentral.esperarSesion === "function"
+                        ? await window.seguridadCentral.esperarSesion()
+                        : await window.seguridadCentral.consultarSesionReal();
+
+                    const rolSeg = String(s?.rol || "").trim().toLowerCase();
+                    if (s && s.usuario && ROLES_PERMITIDOS.includes(rolSeg)) {
                         return {
                             user: String(s.usuario).trim(),
                             email: s.correo || "",
-                            rol: String(s.rol).trim(),
+                            rol: rolSeg,
                             debeCambiarClave: Boolean(s.debeCambiarClave)
                         };
                     }
@@ -498,17 +502,19 @@
 
                 const resp = await fetch(`${URL_BACKEND_INICIO}/api/auth/sesion`, {
                     method: "GET",
-                    credentials: "include"
+                    credentials: "include",
+                    cache: "no-store"
                 });
                 if (!resp.ok) return null;
                 const data = await resp.json().catch(() => null);
-                if (!data || !data.autenticado || !data.usuario || !ROLES_PERMITIDOS.includes(data.rol)) {
+                const rolData = String(data?.rol || "").trim().toLowerCase();
+                if (!data || !data.autenticado || !data.usuario || !ROLES_PERMITIDOS.includes(rolData)) {
                     return null;
                 }
                 return {
                     user: String(data.usuario).trim(),
                     email: data.correo || "",
-                    rol: String(data.rol).trim(),
+                    rol: rolData,
                     debeCambiarClave: Boolean(data.debeCambiarClave)
                 };
             } catch (_) {
@@ -690,21 +696,59 @@
                 abrirModalClaveApp(true);
             }
 
+            function limpiarTextosInvitadoSinRol(contenedor) {
+                if (!contenedor) return;
+                const hojas = Array.from(contenedor.querySelectorAll("div, span, p, small, a, button"));
+                hojas.forEach((el) => {
+                    if (el.closest("#tarjetaUsuarioMenu")) return;
+                    if (el.children.length > 0) return;
+                    const txt = (el.textContent || "").trim().toLowerCase();
+                    if (txt === "invitado" || txt === "sin rol" || txt === "desconocido") {
+                        if (txt === "invitado") {
+                            el.textContent = nombreMostrar;
+                        } else if (txt === "sin rol") {
+                            el.textContent = rol;
+                        } else {
+                            el.remove();
+                        }
+                    }
+                });
+            }
+
             function mejorarTarjetaUsuarioMenu() {
                 const navCont = document.getElementById("nav-container");
+                const adminCont = document.getElementById("contenedorAdminLateral");
                 if (!navCont) return;
-                if (navCont.querySelector("#tarjetaUsuarioMenu")) return;
+
+                limpiarTextosInvitadoSinRol(navCont);
+                limpiarTextosInvitadoSinRol(adminCont);
+
+                const tarjetaExistente = navCont.querySelector("#tarjetaUsuarioMenu");
+                if (tarjetaExistente) {
+                    const elNombre = tarjetaExistente.querySelector(".menu-user-name");
+                    const elRol = tarjetaExistente.querySelector(".menu-user-role");
+                    const elAvatar = tarjetaExistente.querySelector(".menu-user-avatar");
+                    const elMeta = tarjetaExistente.querySelector(".menu-user-meta");
+                    if (elNombre) elNombre.textContent = nombreMostrar;
+                    if (elRol) elRol.textContent = rol;
+                    if (elAvatar) elAvatar.textContent = nombreMostrar.charAt(0).toUpperCase();
+                    if (elMeta) elMeta.textContent = `Sesión activa · ${rol}`;
+                    return;
+                }
 
                 const textos = Array.from(navCont.querySelectorAll("div, span, p, small"));
                 const nodoUsuario = textos.find((el) => {
                     if (el.children.length > 0) return false;
-                    const t = (el.textContent || "").trim();
-                    return t === nombreMostrar || t === sesion.user;
+                    const t = (el.textContent || "").trim().toLowerCase();
+                    return (
+                        t === nombreMostrar.toLowerCase() ||
+                        t === sesion.user.toLowerCase() ||
+                        t === "invitado" ||
+                        t === "sin rol"
+                    );
                 });
 
-                if (!nodoUsuario || !nodoUsuario.parentElement) return;
-
-                const cajaOriginal = nodoUsuario.parentElement;
+                const cajaOriginal = nodoUsuario && nodoUsuario.parentElement ? nodoUsuario.parentElement : null;
                 const inicial = nombreMostrar.charAt(0).toUpperCase();
 
                 const card = document.createElement("div");
@@ -751,9 +795,14 @@
                     abrirModalClaveApp(obligarCambio);
                 });
 
-                cajaOriginal.replaceWith(card);
+                if (cajaOriginal && cajaOriginal !== navCont) {
+                    cajaOriginal.replaceWith(card);
+                } else {
+                    navCont.appendChild(card);
+                }
             }
 
+            window.sincronizarSesionEnMenu = mejorarTarjetaUsuarioMenu;
             mejorarTarjetaUsuarioMenu();
 
             const obsNavMenu = new MutationObserver(() => {
@@ -762,6 +811,10 @@
             const contNavObservar = document.getElementById("nav-container");
             if (contNavObservar) {
                 obsNavMenu.observe(contNavObservar, { childList: true, subtree: true });
+            }
+            const contAdminObservar = document.getElementById("contenedorAdminLateral");
+            if (contAdminObservar) {
+                obsNavMenu.observe(contAdminObservar, { childList: true, subtree: true });
             }
 
             const aviso = document.getElementById("avisoRolIndex");

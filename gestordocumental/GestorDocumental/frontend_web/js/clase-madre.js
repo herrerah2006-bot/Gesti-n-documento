@@ -38,6 +38,7 @@ class BaseSistema {
         try {
             const resp = await fetch(url, {
                 ...opciones,
+                credentials: opciones.credentials || "include",
                 signal: controlador.signal,
                 headers: {
                     "Content-Type": "application/json",
@@ -108,23 +109,27 @@ class BaseSistema {
     }
 
     obtenerSesion() {
-        const sesion = this.leerDato("sesion_usuario", null);
-        return sesion && typeof sesion === "object" ? sesion : null;
+        const seg = window.seguridadCentral;
+        if (seg && typeof seg.tieneSesionValida === "function" && seg.tieneSesionValida()) {
+            return seg.sesionActual;
+        }
+        return null;
     }
 
-    obtenerUsuarioActual(defecto = "desconocido") {
+    obtenerUsuarioActual(defecto = "") {
         const sesion = this.obtenerSesion();
-        const usuario = sesion && (sesion.user || sesion.usuario || sesion.correo || sesion.email);
+        const usuario = sesion && (sesion.usuario || sesion.user || sesion.correo || sesion.email);
         return usuario && String(usuario).trim() ? String(usuario).trim() : defecto;
     }
 
-    obtenerRolActual(defecto = null) {
+    obtenerRolActual(defecto = "") {
         const sesion = this.obtenerSesion();
-        return sesion && sesion.rol ? sesion.rol : defecto;
+        const rol = sesion && sesion.rol;
+        return rol && String(rol).trim() ? String(rol).trim().toLowerCase() : defecto;
     }
 
     esAdmin() {
-        return String(this.obtenerRolActual("")).toLowerCase() === "administrador";
+        return this.obtenerRolActual("") === "administrador";
     }
 
     sanitizarParte(valor) {

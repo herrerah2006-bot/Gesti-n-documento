@@ -19,6 +19,9 @@ const MAILJET_FROM_NAME = process.env.MAILJET_FROM_NAME || 'Centro de Gestión D
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
+const NOMBRE_COOKIE_SESION = 'gd_session';
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update(`${CORREO_ADMIN_DESTINO}|${process.env.DB_PASSWORD || 'gd_secret_key'}`).digest('hex');
+const ROLES_VALIDOS = new Set(['administrador', 'usuario', 'lector']);
 
 const SOLICITUDES_PENDIENTES = new Map();
 
@@ -42,19 +45,28 @@ function conTimeout(promesa, ms, mensajeError = 'La operación tardó demasiado 
   return Promise.race([promesa, timeoutPromesa]).finally(() => clearTimeout(timer));
 }
 
-app.use(
-  cors({
-    origin: [
-      FRONTEND_URL,
-      'https://gestor-documental-teal.vercel.app',
-      'http://localhost:3000',
-      'http://localhost:5500',
-      'http://127.0.0.1:5500',
-    ],
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  })
-);
+const origenesPermitidos = [
+  FRONTEND_URL,
+  'https://gestor-documental-teal.vercel.app',
+  'http://localhost:3000',
+  'http://localhost:5500',
+  'http://127.0.0.1:5500',
+];
+
+const corsOptions = {
+  origin(origin, callback) {
+    if (!origin || origenesPermitidos.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origen no permitido por CORS'));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
@@ -74,6 +86,149 @@ const pool = mysql.createPool({
   connectTimeout: 15000,
   ssl: usarSsl ? { rejectUnauthorized: false } : undefined,
 });
+
+function parsearCookies(req) {
+  const header = req.headers?.cookie || '';
+  const cookies = {};
+  if (!header) return cookies;
+  header.split(';').forEach((parte) => {
+    const idx = parte.indexOf('=');
+    if (idx > -1) {
+      const clave = parte.slice(0, idx).trim();
+      const valor = parte.slice(idx + 1).trim();
+      cookies[clave] = decodeURIComponent(valor);
+    }
+  });
+  return cookies;
+}
+
+function firmarTokenSesion(payload) {
+  const dataB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const firma = crypto.createHmac('sha256', SESSION_SECRET).update(dataB64).digest('base64url');
+  return `${dataB64}.${firma}`;
+}
+
+function verificarTokenSesion(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const [dataB64, firma] = token.split('.');
+  if (!dataB64 || !firma) return null;
+
+  const firmaEsperada = crypto.createHmac('sha256', SESSION_SECRET).update(dataB64).digest('base64url');
+  const bufFirma = Buffer.from(firma);
+  const bufEsperada = Buffer.from(firmaEsperada);
+  if (bufFirma.length !== bufEsperada.length || !crypto.timingSafeEqual(bufFirma, bufEsperada)) {
+    return null;
+  }
+
+  try {
+    const payload = JSON.parse(Buffer.from(dataB64, 'base64url').toString('utf8'));
+    if (!payload || !payload.exp || Date.now() > Number(payload.exp)) {
+      return null;
+    }
+    return payload;
+  } catch (_) {
+    return null;
+  }
+}
+
+function esPeticionSegura(req) {
+  return req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
+}
+
+function establecerCookieSesion(req, res, usuarioFila) {
+  const token = firmarTokenSesion({
+    usuario: String(usuarioFila.usuario_cedula).trim(),
+    rol: String(usuarioFila.rol || '').trim().toLowerCase(),
+    exp: Date.now() + 12 * 60 * 60 * 1000,
+  });
+
+  const segura = esPeticionSegura(req);
+  res.cookie(NOMBRE_COOKIE_SESION, token, {
+    httpOnly: true,
+    sameSite: segura ? 'none' : 'lax',
+    secure: segura,
+    path: '/',
+    maxAge: 12 * 60 * 60 * 1000,
+  });
+}
+
+function limpiarCookieSesion(req, res) {
+  const segura = esPeticionSegura(req);
+  res.clearCookie(NOMBRE_COOKIE_SESION, {
+    httpOnly: true,
+    sameSite: segura ? 'none' : 'lax',
+    secure: segura,
+    path: '/',
+  });
+}
+
+async function obtenerSesionDesdeBase(req) {
+  const cookies = parsearCookies(req);
+  const payload = verificarTokenSesion(cookies[NOMBRE_COOKIE_SESION]);
+  if (!payload || !payload.usuario) {
+    return null;
+  }
+
+  const [rows] = await conTimeout(
+    pool.query(
+      'SELECT id, usuario_cedula, correo, rol, activo, debe_cambiar_clave FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
+      [String(payload.usuario).trim()]
+    ),
+    10000,
+    'Timeout al verificar sesión activa en MySQL.'
+  );
+
+  if (!rows.length) return null;
+  const fila = rows[0];
+  const rolLimpio = String(fila.rol || '').trim().toLowerCase();
+  if (Number(fila.activo) !== 1 || !ROLES_VALIDOS.has(rolLimpio)) {
+    return null;
+  }
+
+  return {
+    id: fila.id,
+    usuario: String(fila.usuario_cedula).trim(),
+    correo: fila.correo,
+    rol: rolLimpio,
+    activo: Number(fila.activo),
+    debeCambiarClave: Number(fila.debe_cambiar_clave) === 1,
+  };
+}
+
+async function exigirSesionEnBase(req, res, next) {
+  try {
+    const sesion = await obtenerSesionDesdeBase(req);
+    if (!sesion) {
+      return res.status(401).json({
+        autenticado: false,
+        status: 'error',
+        mensaje: 'Sesión no válida o inactiva en base de datos.',
+      });
+    }
+    req.sesion = sesion;
+    return next();
+  } catch (err) {
+    console.error('❌ [AUTH] Error verificando sesión en MySQL:', err.message);
+    return res.status(500).json({
+      autenticado: false,
+      status: 'error',
+      mensaje: 'Error al validar sesión en base de datos.',
+    });
+  }
+}
+
+function exigirRol(rolesPermitidos) {
+  const permitidos = new Set(rolesPermitidos.map((r) => String(r).toLowerCase()));
+  return (req, res, next) => {
+    if (!req.sesion || !permitidos.has(String(req.sesion.rol || '').toLowerCase())) {
+      return res.status(403).json({
+        status: 'error',
+        mensaje: 'No tienes permisos para realizar esta acción.',
+      });
+    }
+    return next();
+  };
+}
 
 function resolverCarpetaFrontend() {
   if (process.env.FRONTEND_DIR) {
@@ -255,8 +410,47 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
+// Endpoint de sesión verificada contra MySQL
+app.get('/api/auth/sesion', async (req, res) => {
+  try {
+    const sesion = await obtenerSesionDesdeBase(req);
+    if (!sesion) {
+      limpiarCookieSesion(req, res);
+      return res.status(401).json({
+        autenticado: false,
+        usuario: null,
+        rol: null,
+      });
+    }
+
+    return res.status(200).json({
+      autenticado: true,
+      usuario: sesion.usuario,
+      correo: sesion.correo,
+      rol: sesion.rol,
+      activo: sesion.activo,
+      debeCambiarClave: sesion.debeCambiarClave,
+    });
+  } catch (err) {
+    console.error('❌ [GET /api/auth/sesion] Error:', err.message);
+    return res.status(500).json({
+      autenticado: false,
+      usuario: null,
+      rol: null,
+    });
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  limpiarCookieSesion(req, res);
+  return res.status(200).json({
+    status: 'success',
+    autenticado: false,
+  });
+});
+
 // 0. CRUD de usuarios desde MySQL para el panel de administración
-app.get('/api/usuarios', async (req, res) => {
+app.get('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
   console.log('👥 [GET /api/usuarios] Consultando usuarios en MySQL...');
   try {
     const [rows] = await conTimeout(
@@ -277,7 +471,7 @@ app.get('/api/usuarios', async (req, res) => {
   }
 });
 
-app.post('/api/usuarios', async (req, res) => {
+app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
   const usuarioCedula = String(req.body?.usuario_cedula || req.body?.usuario || '').trim();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
   const contrasena = String(req.body?.contrasena || req.body?.clave || '').trim();
@@ -286,10 +480,10 @@ app.post('/api/usuarios', async (req, res) => {
 
   console.log(`➕ [POST /api/usuarios] Creando usuario -> "${usuarioCedula}", rol: "${rol}"`);
 
-  if (!usuarioCedula || !contrasena) {
+  if (!usuarioCedula || !contrasena || !ROLES_VALIDOS.has(rol)) {
     return res.status(400).json({
       status: 'error',
-      mensaje: 'Faltan usuario_cedula o contrasena.',
+      mensaje: 'Faltan usuario_cedula, contrasena o rol válido.',
     });
   }
 
@@ -321,7 +515,7 @@ app.post('/api/usuarios', async (req, res) => {
   }
 });
 
-app.put('/api/usuarios/:id', async (req, res) => {
+app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
   const id = Number(req.params?.id);
   const usuarioCedula = String(req.body?.usuario_cedula || req.body?.usuario || '').trim();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
@@ -329,13 +523,13 @@ app.put('/api/usuarios/:id', async (req, res) => {
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
   const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
 
-  console.log(`🔑 [ADMIN CAMBIO CLAVE / USUARIO] ID: ${id} | Usuario: "${usuarioCedula}" | Nueva contraseña: "${contrasena}" -> Enviando a MySQL...`);
+  console.log(`🔑 [ADMIN CAMBIO CLAVE / USUARIO] ID: ${id} | Usuario: "${usuarioCedula}" -> Enviando a MySQL...`);
 
-  if (!id || !usuarioCedula) {
-    console.log(`❌ [PUT /api/usuarios/${id}] Fallo: ID o nombre de usuario inválido.`);
+  if (!id || !usuarioCedula || !ROLES_VALIDOS.has(rol)) {
+    console.log(`❌ [PUT /api/usuarios/${id}] Fallo: ID, nombre de usuario o rol inválido.`);
     return res.status(400).json({
       status: 'error',
-      mensaje: 'ID o nombre de usuario inválido.',
+      mensaje: 'ID, nombre de usuario o rol inválido.',
     });
   }
 
@@ -376,7 +570,7 @@ app.put('/api/usuarios/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/usuarios/:id', async (req, res) => {
+app.delete('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
   const id = Number(req.params?.id);
   console.log(`🗑 [DELETE /api/usuarios/${id}] Eliminando usuario...`);
 
@@ -763,22 +957,26 @@ async function manejarLogin(req, res) {
     }
 
     const userRow = rows[0];
-    if (Number(userRow.activo) !== 1) {
-      console.log(`⚠ [LOGIN] Usuario inactivo: ${userRow.usuario_cedula}`);
+    const rolLimpio = String(userRow.rol || '').trim().toLowerCase();
+    if (Number(userRow.activo) !== 1 || !ROLES_VALIDOS.has(rolLimpio)) {
+      console.log(`⚠ [LOGIN] Usuario inactivo o sin rol válido: ${userRow.usuario_cedula}`);
       return res.status(403).json({
         status: 'error',
         motivo: 'inactivo',
         activo: Number(userRow.activo),
-        mensaje: 'Usuario no activo.',
+        mensaje: 'Usuario no activo o sin rol válido.',
       });
     }
 
-    console.log(`✔ [LOGIN] Acceso concedido a "${userRow.usuario_cedula}" (rol: ${userRow.rol})`);
+    establecerCookieSesion(req, res, { ...userRow, rol: rolLimpio });
+
+    console.log(`✔ [LOGIN] Acceso concedido a "${userRow.usuario_cedula}" (rol: ${rolLimpio})`);
     return res.status(200).json({
       status: 'success',
+      autenticado: true,
       usuario: userRow.usuario_cedula,
       correo: userRow.correo,
-      rol: userRow.rol,
+      rol: rolLimpio,
       activo: Number(userRow.activo),
       debeCambiarClave: Number(userRow.debe_cambiar_clave) === 1,
     });
@@ -796,8 +994,8 @@ app.post('/api/usuarios/login', manejarLogin);
 app.post('/api/login', manejarLogin);
 
 // 5. Cambiar contraseña
-app.post('/api/usuarios/cambiar-clave', async (req, res) => {
-  const usuario = String(req.body?.usuario || '').trim();
+app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase, async (req, res) => {
+  const usuario = String(req.body?.usuario || req.sesion?.usuario || '').trim();
   const claveActual = String(req.body?.claveActual || '').trim();
   const nuevaClave = String(req.body?.nuevaClave || '').trim();
   console.log(`🔑 [CAMBIAR-CLAVE] Solicitud para usuario: "${usuario}"`);
@@ -849,7 +1047,7 @@ app.post('/api/usuarios/cambiar-clave', async (req, res) => {
 });
 
 // 6. Documentos / Contratos indexados
-app.get('/api/clientes', async (req, res) => {
+app.get('/api/clientes', exigirSesionEnBase, async (req, res) => {
   console.log('📄 [GET /api/clientes] Consultando documentos en MySQL...');
   try {
     const [rows] = await conTimeout(
@@ -890,9 +1088,9 @@ app.get('/api/clientes', async (req, res) => {
   }
 });
 
-app.post('/api/clientes', async (req, res) => {
+app.post('/api/clientes', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const body = req.body || {};
-  const usuarioIndexo = String(body.usuarioIndexo || body.usuario_indexo || '').trim();
+  const usuarioIndexo = String(body.usuarioIndexo || body.usuario_indexo || req.sesion?.usuario || '').trim();
   console.log('📥 [POST /api/clientes] Metadata recibida:', {
     nroContrato: body.nroContrato,
     nombreCliente: body.nombreCliente,
@@ -941,7 +1139,7 @@ app.post('/api/clientes', async (req, res) => {
   }
 });
 
-app.put('/api/clientes/:id', async (req, res) => {
+app.put('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const id = Number(req.params?.id);
   const body = req.body || {};
   console.log(`✏ [PUT /api/clientes/${id}] Actualizando documento en MySQL...`);
@@ -1001,7 +1199,7 @@ app.put('/api/clientes/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/clientes/:id', async (req, res) => {
+app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const id = Number(req.params?.id);
   console.log(`🗑 [DELETE /api/clientes/${id}] Eliminando documento de MySQL...`);
 
@@ -1082,7 +1280,7 @@ app.delete('/api/clientes/:id', async (req, res) => {
 });
 
 // 7. Control de tiempos
-app.get('/api/control-tiempos', async (req, res) => {
+app.get('/api/control-tiempos', exigirSesionEnBase, async (req, res) => {
   console.log('⏱ [GET /api/control-tiempos] Consultando control de tiempos...');
   try {
     const [rows] = await conTimeout(
@@ -1105,7 +1303,7 @@ app.get('/api/control-tiempos', async (req, res) => {
   }
 });
 
-app.post('/api/control-tiempos', async (req, res) => {
+app.post('/api/control-tiempos', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const body = req.body || {};
   console.log('⏱ [POST /api/control-tiempos] Corte recibido:', {
     fechaTurno: body.fechaTurno,
@@ -1153,7 +1351,7 @@ app.post('/api/control-tiempos', async (req, res) => {
   }
 });
 
-app.post('/api/control-tiempos/ajustar-folios', async (req, res) => {
+app.post('/api/control-tiempos/ajustar-folios', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const delta = normalizarEntero(req.body?.delta, 0);
   const fechaReferencia = String(req.body?.fecha || '').trim();
   console.log(`🔢 [POST /api/control-tiempos/ajustar-folios] delta: ${delta} | fecha: "${fechaReferencia}"`);
@@ -1212,7 +1410,7 @@ app.post('/api/control-tiempos/ajustar-folios', async (req, res) => {
   }
 });
 
-app.delete('/api/control-tiempos/por-fecha', async (req, res) => {
+app.delete('/api/control-tiempos/por-fecha', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const fechaTurno = String(req.body?.fechaTurno || '').trim();
   console.log(`🗑 [DELETE /api/control-tiempos/por-fecha] fechaTurno: "${fechaTurno}"`);
 
@@ -1250,7 +1448,7 @@ app.delete('/api/control-tiempos/por-fecha', async (req, res) => {
   }
 });
 
-app.delete('/api/control-tiempos/:id', async (req, res) => {
+app.delete('/api/control-tiempos/:id', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const id = Number(req.params?.id);
   console.log(`🗑 [DELETE /api/control-tiempos/${id}] Eliminando corte de MySQL...`);
 
@@ -1334,7 +1532,7 @@ function normalizarArchivosDrive(rawFiles) {
   });
 }
 
-app.get('/api/drive/listar', async (req, res) => {
+app.get('/api/drive/listar', exigirSesionEnBase, async (req, res) => {
   const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO)
     .trim()
     .replace(/'/g, "\\'");
@@ -1362,7 +1560,7 @@ app.get('/api/drive/listar', async (req, res) => {
   }
 });
 
-app.get('/api/drive/pdfs', async (req, res) => {
+app.get('/api/drive/pdfs', exigirSesionEnBase, async (req, res) => {
   const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO)
     .trim()
     .replace(/'/g, "\\'");
@@ -1394,7 +1592,7 @@ app.get('/api/drive/pdfs', async (req, res) => {
   }
 });
 
-app.get('/api/drive/archivo/:id', async (req, res) => {
+app.get('/api/drive/archivo/:id', exigirSesionEnBase, async (req, res) => {
   const fileId = String(req.params?.id || '').trim();
 
   if (!fileId) {
