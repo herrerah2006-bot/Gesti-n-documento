@@ -15,6 +15,36 @@ function obtenerBaseBackendDrive() {
     return window.location.origin;
 }
 
+function obtenerHeadersDrive() {
+    const headers = { "Accept": "application/json" };
+    const seg = window.SeguridadCentral || window.seguridadCentral || null;
+    const sesion = (seg && typeof seg.obtenerSesion === "function" ? seg.obtenerSesion() : null)
+        || seg?.sesionActual
+        || seg?.sesion
+        || window.__SESION_ACTIVA__
+        || null;
+    const token = (seg && typeof seg.obtenerToken === "function" ? seg.obtenerToken() : "")
+        || sesion?.token
+        || sesion?.accessToken
+        || seg?.token
+        || "";
+    if (token) {
+        headers.Authorization = `Bearer ${String(token).trim()}`;
+    }
+    return headers;
+}
+
+function fetchDrive(url, opciones = {}) {
+    return fetch(url, {
+        credentials: "include",
+        ...opciones,
+        headers: {
+            ...obtenerHeadersDrive(),
+            ...(opciones.headers || {})
+        }
+    });
+}
+
 function iniciarImportacionDrive() {
     abrirSelectorDrive();
 }
@@ -82,7 +112,7 @@ async function cargarContenidoCarpetaDrive(folderId, nombreCarpeta) {
 
     try {
         const base = obtenerBaseBackendDrive();
-        const resp = await fetch(`${base}/api/drive/listar?folderId=${encodeURIComponent(folderId)}`);
+        const resp = await fetchDrive(`${base}/api/drive/listar?folderId=${encodeURIComponent(folderId)}`);
 
         if (!resp.ok) {
             contenedor.innerHTML = `<div class="p-4 text-center text-red-600">No se pudo leer Google Drive desde el servidor.</div>`;
@@ -192,7 +222,9 @@ async function importarSeleccionModalDrive() {
     const archivosConvertidos = [];
 
     for (const pdfMeta of listaFinalPdfs) {
-        const resp = await fetch(`${base}/api/drive/archivo/${encodeURIComponent(pdfMeta.id)}`);
+        const resp = await fetchDrive(`${base}/api/drive/archivo/${encodeURIComponent(pdfMeta.id)}`, {
+            headers: { "Accept": "application/pdf" }
+        });
         if (!resp.ok) continue;
         const blob = await resp.blob();
         archivosConvertidos.push(new File([blob], pdfMeta.name, { type: "application/pdf" }));
@@ -211,7 +243,7 @@ async function importarSeleccionModalDrive() {
 async function listarPdfsEnCarpeta(folderId) {
     try {
         const base = obtenerBaseBackendDrive();
-        const resp = await fetch(`${base}/api/drive/pdfs?folderId=${encodeURIComponent(folderId)}`);
+        const resp = await fetchDrive(`${base}/api/drive/pdfs?folderId=${encodeURIComponent(folderId)}`);
         if (!resp.ok) return [];
         const json = await resp.json();
         return json.files || json.pdfs || [];

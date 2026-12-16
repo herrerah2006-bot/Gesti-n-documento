@@ -11,6 +11,35 @@ window.ReportesModales = (() => {
     } = window.ReportesRespaldos;
 
     const CLAVE_EVENTOS_BORRADO = "eventos_borrado_reportes";
+    const almacenModalesMemoria = new Map();
+
+    function leerMemoriaModal(clave, defecto = null) {
+        if (almacenModalesMemoria.has(clave)) {
+            return almacenModalesMemoria.get(clave);
+        }
+        if (clave === CLAVE_HISTORIAL && Array.isArray(window.__HISTORIAL_BORRADOS__)) {
+            return window.__HISTORIAL_BORRADOS__;
+        }
+        if (clave === CLAVE_RESPALDO_PDF && window.__RESPALDO_PDF_REPORTES__ && typeof window.__RESPALDO_PDF_REPORTES__ === "object") {
+            return window.__RESPALDO_PDF_REPORTES__;
+        }
+        if (clave === CLAVE_EVENTOS_BORRADO && Array.isArray(window.__EVENTOS_BORRADO_REPORTES__)) {
+            return window.__EVENTOS_BORRADO_REPORTES__;
+        }
+        return defecto;
+    }
+
+    function guardarMemoriaModal(clave, valor) {
+        almacenModalesMemoria.set(clave, valor);
+        if (clave === CLAVE_HISTORIAL) {
+            window.__HISTORIAL_BORRADOS__ = valor;
+        } else if (clave === CLAVE_RESPALDO_PDF) {
+            window.__RESPALDO_PDF_REPORTES__ = valor;
+        } else if (clave === CLAVE_EVENTOS_BORRADO) {
+            window.__EVENTOS_BORRADO_REPORTES__ = valor;
+        }
+        return true;
+    }
 
     let colaEdicion = [];
     let indiceColaEdicion = 0;
@@ -54,12 +83,9 @@ window.ReportesModales = (() => {
             fecha: Date.now()
         };
 
-        try {
-            const actuales = JSON.parse(localStorage.getItem(CLAVE_EVENTOS_BORRADO) || "[]");
-            const lista = Array.isArray(actuales) ? actuales : [];
-            lista.push(detalle);
-            localStorage.setItem(CLAVE_EVENTOS_BORRADO, JSON.stringify(lista));
-        } catch (_) {}
+        const actuales = leerMemoriaModal(CLAVE_EVENTOS_BORRADO, []);
+        const lista = Array.isArray(actuales) ? [...actuales, detalle] : [detalle];
+        guardarMemoriaModal(CLAVE_EVENTOS_BORRADO, lista);
 
         window.dispatchEvent(new CustomEvent("reportes:fila-restaurada", { detail: detalle }));
         return detalle;
@@ -91,7 +117,7 @@ window.ReportesModales = (() => {
             }
             renderizarVisorPdf(reg);
             if (btnRefrescar) {
-                alert(`⚠ No se encontró PDF respaldado para (${nombres.join(", ") || "este registro"}) en localStorage ni en IndexedDB.`);
+                alert(`⚠ No se encontró PDF respaldado para (${nombres.join(", ") || "este registro"}) en memoria ni en IndexedDB.`);
             }
             return "";
         } finally {
@@ -267,21 +293,20 @@ window.ReportesModales = (() => {
 
             if (!extraerIdUnicoFila(regForzado) && confirm("El ID único no llegó desde el backend ni en respaldos. ¿Forzar un ID local de emergencia para este registro?")) {
                 regForzado.idUnicoFila = `fila_emergencia_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-                try {
-                    const respaldo = JSON.parse(localStorage.getItem(CLAVE_RESPALDO_PDF) || "{}") || {};
-                    const claveResp = String(regForzado.archivo || regForzado.idUnicoFila).trim().toLowerCase();
-                    if (claveResp) {
-                        respaldo[claveResp] = {
-                            ...(respaldo[claveResp] || {}),
-                            idUnicoFila: regForzado.idUnicoFila,
-                            archivo: regForzado.archivo || "",
-                            usuarioIndexo: regForzado.usuarioIndexo || "",
-                            horaRegistro: regForzado.horaRegistro || "",
-                            actualizadoEn: Date.now()
-                        };
-                        localStorage.setItem(CLAVE_RESPALDO_PDF, JSON.stringify(respaldo));
-                    }
-                } catch (_) {}
+                const prevRespaldo = leerMemoriaModal(CLAVE_RESPALDO_PDF, {});
+                const respaldo = prevRespaldo && typeof prevRespaldo === "object" ? { ...prevRespaldo } : {};
+                const claveResp = String(regForzado.archivo || regForzado.idUnicoFila).trim().toLowerCase();
+                if (claveResp) {
+                    respaldo[claveResp] = {
+                        ...(respaldo[claveResp] || {}),
+                        idUnicoFila: regForzado.idUnicoFila,
+                        archivo: regForzado.archivo || "",
+                        usuarioIndexo: regForzado.usuarioIndexo || "",
+                        horaRegistro: regForzado.horaRegistro || "",
+                        actualizadoEn: Date.now()
+                    };
+                    guardarMemoriaModal(CLAVE_RESPALDO_PDF, respaldo);
+                }
             }
 
             if (typeof onSincronizar === "function") onSincronizar(regForzado);
@@ -373,7 +398,8 @@ window.ReportesModales = (() => {
     function renderizarHistorial(puedeGestionarFilas, onRecargar) {
         const cont = document.getElementById("listaHistorialReporte");
         if (!cont) return;
-        const hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL) || "[]");
+        const histRaw = leerMemoriaModal(CLAVE_HISTORIAL, []);
+        const hist = Array.isArray(histRaw) ? histRaw : [];
         if (hist.length === 0) {
             cont.innerHTML = `<p class="text-center text-gray-500 py-6">No hay registros eliminados en el historial.</p>`;
             return;
@@ -395,7 +421,8 @@ window.ReportesModales = (() => {
             btn.addEventListener("click", async () => {
                 if (!puedeGestionarFilas) return;
                 const idHistorial = btn.getAttribute("data-restaurar-id");
-                const listaActual = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL) || "[]");
+                const listaActualRaw = leerMemoriaModal(CLAVE_HISTORIAL, []);
+                const listaActual = Array.isArray(listaActualRaw) ? listaActualRaw : [];
                 const entrada = listaActual.find((h) => String(h.id) === String(idHistorial));
                 if (!entrada?.datos) {
                     alert("⚠ No se encontraron los datos del registro para restaurar.");
@@ -437,7 +464,7 @@ window.ReportesModales = (() => {
                     }
                 }));
 
-                localStorage.setItem(CLAVE_HISTORIAL, JSON.stringify(listaActual.filter((h) => String(h.id) !== String(idHistorial))));
+                guardarMemoriaModal(CLAVE_HISTORIAL, listaActual.filter((h) => String(h.id) !== String(idHistorial)));
                 renderizarHistorial(puedeGestionarFilas, onRecargar);
                 if (typeof onRecargar === "function") await onRecargar();
                 alert("✔ Registro restaurado en MySQL.");

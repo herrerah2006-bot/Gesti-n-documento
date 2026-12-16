@@ -1,22 +1,47 @@
 const CLAVE_SI_POR_FILA = "si_por_fila";
+const almacenSiMemoria = new Map();
+
+function leerMemoria(clave, defecto = null) {
+    return almacenSiMemoria.has(clave) ? almacenSiMemoria.get(clave) : defecto;
+}
+
+function guardarMemoria(clave, valor) {
+    almacenSiMemoria.set(clave, valor);
+    return true;
+}
+
+function obtenerInstanciaSeguridad() {
+    return window.SeguridadCentral || window.seguridadCentral || null;
+}
+
+function obtenerSesionActiva() {
+    const seg = obtenerInstanciaSeguridad();
+    if (seg) {
+        if (typeof seg.obtenerSesion === "function") {
+            const s = seg.obtenerSesion();
+            if (s) return s;
+        }
+        if (seg.sesionActual) return seg.sesionActual;
+        if (seg.sesion) return seg.sesion;
+    }
+    if (window.GestorPermisos && typeof window.GestorPermisos.obtenerSesion === "function") {
+        const s = window.GestorPermisos.obtenerSesion();
+        if (s) return s;
+    }
+    return window.__SESION_ACTIVA__ || null;
+}
 
 function normalizarIdentificadorUsuario(valor) {
     return String(valor || "").trim().toLowerCase();
 }
 
 function leerMapaSiPorFila() {
-    try {
-        const raw = JSON.parse(localStorage.getItem(CLAVE_SI_POR_FILA) || "{}");
-        return raw && typeof raw === "object" ? raw : {};
-    } catch (_) {
-        return {};
-    }
+    const raw = leerMemoria(CLAVE_SI_POR_FILA, {});
+    return raw && typeof raw === "object" ? raw : {};
 }
 
 function guardarMapaSiPorFila(mapa) {
-    try {
-        localStorage.setItem(CLAVE_SI_POR_FILA, JSON.stringify(mapa));
-    } catch (_) {}
+    guardarMemoria(CLAVE_SI_POR_FILA, mapa && typeof mapa === "object" ? mapa : {});
 }
 
 function registrarTicketSiFila(idUnicoFila, usuarioIndexo, archivo) {
@@ -84,35 +109,34 @@ function buscarUsuarioIndexadorEnRespaldos(idUnicoFila = "", archivo = "") {
     const idNorm = String(idUnicoFila || "").trim();
     const archNorm = normalizarIdentificadorUsuario(archivo);
 
-    try {
-        const contratos = JSON.parse(localStorage.getItem("contratos_indexados") || "[]");
-        if (Array.isArray(contratos)) {
-            const match = contratos.find((c) => {
-                if (!c || typeof c !== "object") return false;
-                const mismoId = idNorm && String(c.idUnicoFila || "").trim() === idNorm;
-                const mismoArch = archNorm && normalizarIdentificadorUsuario(c.archivo || c.documentoOrigen) === archNorm;
-                return mismoId || mismoArch;
-            });
-            if (match) {
-                const autor = match.usuarioIndexo || match.usuario_indexo || match.usuario || "";
-                if (autor) return autor;
-            }
-        }
-    } catch (_) {}
+    const contratos = Array.isArray(window.__CONTRATOS_INDEXADOS__)
+        ? window.__CONTRATOS_INDEXADOS__
+        : leerMemoria("contratos_indexados", []);
 
-    try {
-        const respaldos = JSON.parse(localStorage.getItem("respaldo_pdf_reportes") || "{}");
-        if (respaldos && typeof respaldos === "object") {
-            for (const val of Object.values(respaldos)) {
-                if (!val || typeof val !== "object") continue;
-                const mismoId = idNorm && String(val.idUnicoFila || "").trim() === idNorm;
-                const mismoArch = archNorm && normalizarIdentificadorUsuario(val.archivo || val.documentoOrigen) === archNorm;
-                if ((mismoId || mismoArch) && val.usuarioIndexo) {
-                    return val.usuarioIndexo;
-                }
+    if (Array.isArray(contratos)) {
+        const match = contratos.find((c) => {
+            if (!c || typeof c !== "object") return false;
+            const mismoId = idNorm && String(c.idUnicoFila || "").trim() === idNorm;
+            const mismoArch = archNorm && normalizarIdentificadorUsuario(c.archivo || c.documentoOrigen) === archNorm;
+            return mismoId || mismoArch;
+        });
+        if (match) {
+            const autor = match.usuarioIndexo || match.usuario_indexo || match.usuario || "";
+            if (autor) return autor;
+        }
+    }
+
+    const respaldos = leerMemoria("respaldo_pdf_reportes", {});
+    if (respaldos && typeof respaldos === "object") {
+        for (const val of Object.values(respaldos)) {
+            if (!val || typeof val !== "object") continue;
+            const mismoId = idNorm && String(val.idUnicoFila || "").trim() === idNorm;
+            const mismoArch = archNorm && normalizarIdentificadorUsuario(val.archivo || val.documentoOrigen) === archNorm;
+            if ((mismoId || mismoArch) && val.usuarioIndexo) {
+                return val.usuarioIndexo;
             }
         }
-    } catch (_) {}
+    }
 
     return "";
 }
@@ -249,7 +273,7 @@ function decrementarContadorSiUsuario(usuarioOrClave = window.IndexamientoStorag
     return nuevoValor;
 }
 
-function incrementarContadorSi(usuarioClave = window.IndexamientoStorage.obtenerClaveUsuarioActual(), cantidad = 1, cuarto = "") {
+function incrementarContadorSi(usuarioClave = window.IndexamientoStorage.obtenerUsuarioIndexadorActual(), cantidad = 1, cuarto = "") {
     const st = window.IndexamientoStorage;
     const incremento = Math.max(1, parseInt(cantidad, 10) || 1);
     const claveObjetivo = resolverClaveCuartoParaActor(usuarioClave, cuarto);
@@ -336,13 +360,11 @@ function aplicarRestauracionEnSi(registros = [], usuarioFallback = "", cuartoFal
 
 function procesarEventosBorradoReportes() {
     const st = window.IndexamientoStorage;
-    let eventos = [];
-    try {
-        eventos = JSON.parse(localStorage.getItem("eventos_borrado_reportes") || "[]");
-    } catch {
-        eventos = [];
-    }
-    if (!Array.isArray(eventos) || eventos.length === 0) return;
+    const eventosRaw = Array.isArray(window.__EVENTOS_BORRADO_REPORTES__)
+        ? window.__EVENTOS_BORRADO_REPORTES__
+        : leerMemoria("eventos_borrado_reportes", []);
+    const eventos = Array.isArray(eventosRaw) ? eventosRaw : [];
+    if (eventos.length === 0) return;
 
     const pendientes = [];
     let huboCambios = false;
@@ -373,7 +395,6 @@ function procesarEventosBorradoReportes() {
 
         const idFila = ev.idUnicoFila || ev.filaId || ev.idRegistro || "";
         const archivo = ev.archivo || ev.nombreArchivo || "";
-        // Priorizamos SIEMPRE a quien indexó el documento, no a quien borró
         const autorIndexador = ev.usuarioIndexo || ev.usuario_indexo || ev.indexadoPor || "";
         const qty = Math.max(1, parseInt(ev.cantidad ?? ev.totalEliminados ?? 1, 10) || 1);
 
@@ -385,42 +406,45 @@ function procesarEventosBorradoReportes() {
         }
     }
 
-    try {
-        localStorage.setItem("eventos_borrado_reportes", JSON.stringify(pendientes));
-    } catch (_) {}
+    window.__EVENTOS_BORRADO_REPORTES__ = pendientes;
+    guardarMemoria("eventos_borrado_reportes", pendientes);
 
-    if (huboCambios) {
+    if (huboCambios && st) {
         renderizarContadorSiCuarto(st.obtenerClaveUsuarioActual());
     }
 }
 
 function obtenerSesionRol() {
-    try {
-        const s = JSON.parse(localStorage.getItem("sesion_usuario"));
-        return s && s.rol ? s.rol : null;
-    } catch {
-        return null;
+    if (window.GestorPermisos && typeof window.GestorPermisos.obtenerRol === "function") {
+        return window.GestorPermisos.obtenerRol();
     }
+    const s = obtenerSesionActiva();
+    const rol = s && (s.rol || s.role) ? String(s.rol || s.role).trim().toLowerCase() : "";
+    return ["administrador", "usuario", "lector"].includes(rol) ? rol : null;
 }
 
 function esAdminActual() {
+    if (window.GestorPermisos && typeof window.GestorPermisos.esAdmin === "function") {
+        return Boolean(window.GestorPermisos.esAdmin());
+    }
     return obtenerSesionRol() === "administrador";
 }
 
 function registrarHistorialBorrado(tipo, detalle, datos) {
-    const sesion = JSON.parse(localStorage.getItem("sesion_usuario")) || {};
-    const hist = JSON.parse(localStorage.getItem("historial_borrados")) || [];
+    const sesion = obtenerSesionActiva() || {};
+    const histRaw = leerMemoria("historial_borrados", []);
+    const hist = Array.isArray(histRaw) ? [...histRaw] : [];
     hist.unshift({
         id: Date.now(),
         tipo,
         detalle,
-        usuario: sesion.user || "desconocido",
-        rol: sesion.rol || "sin_rol",
+        usuario: sesion.user || sesion.usuario || sesion.nombre || "",
+        rol: obtenerSesionRol() || "",
         fecha: new Date().toLocaleString(),
         datos
     });
     if (hist.length > 50) hist.length = 50;
-    localStorage.setItem("historial_borrados", JSON.stringify(hist));
+    guardarMemoria("historial_borrados", hist);
 }
 
 function borrarFilaStorage(claveStorage, indice, etiqueta = "registro") {
@@ -428,11 +452,12 @@ function borrarFilaStorage(claveStorage, indice, etiqueta = "registro") {
         alert("⚠ Solo el administrador puede borrar filas.");
         return false;
     }
-    const lista = JSON.parse(localStorage.getItem(claveStorage)) || [];
+    const listaRaw = leerMemoria(claveStorage, []);
+    const lista = Array.isArray(listaRaw) ? [...listaRaw] : [];
     if (indice < 0 || indice >= lista.length) return false;
     const [eliminada] = lista.splice(indice, 1);
     registrarHistorialBorrado("fila", `Eliminada fila de ${etiqueta}`, eliminada);
-    localStorage.setItem(claveStorage, JSON.stringify(lista));
+    guardarMemoria(claveStorage, lista);
     return true;
 }
 
@@ -441,7 +466,8 @@ function borrarTablaStorage(claveStorage, etiqueta = "tabla") {
         alert("⚠ Solo el administrador puede borrar tablas completas.");
         return false;
     }
-    const lista = JSON.parse(localStorage.getItem(claveStorage)) || [];
+    const listaRaw = leerMemoria(claveStorage, []);
+    const lista = Array.isArray(listaRaw) ? listaRaw : [];
     if (lista.length === 0) {
         alert("No hay registros para borrar.");
         return false;
@@ -450,7 +476,7 @@ function borrarTablaStorage(claveStorage, etiqueta = "tabla") {
         return false;
     }
     registrarHistorialBorrado("tabla", `Borrado completo de ${etiqueta} (${lista.length} registros)`, lista);
-    localStorage.setItem(claveStorage, JSON.stringify([]));
+    guardarMemoria(claveStorage, []);
     return true;
 }
 
@@ -460,7 +486,8 @@ function restaurarBorradoAccidental(idRegistro) {
         return false;
     }
 
-    const hist = JSON.parse(localStorage.getItem("historial_borrados")) || [];
+    const histRaw = leerMemoria("historial_borrados", []);
+    const hist = Array.isArray(histRaw) ? [...histRaw] : [];
     const idx = hist.findIndex((h) => h.id === idRegistro);
     if (idx === -1) return false;
 
@@ -468,12 +495,17 @@ function restaurarBorradoAccidental(idRegistro) {
     const filasRegresadas = [];
 
     if (item.tipo === "fila" && item.datos) {
-        const actuales = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
+        const actualesRaw = Array.isArray(window.__CONTRATOS_INDEXADOS__)
+            ? window.__CONTRATOS_INDEXADOS__
+            : leerMemoria("contratos_indexados", []);
+        const actuales = Array.isArray(actualesRaw) ? [...actualesRaw] : [];
         actuales.push(item.datos);
-        localStorage.setItem("contratos_indexados", JSON.stringify(actuales));
+        window.__CONTRATOS_INDEXADOS__ = actuales;
+        guardarMemoria("contratos_indexados", actuales);
         filasRegresadas.push(item.datos);
     } else if (item.tipo === "tabla" && Array.isArray(item.datos)) {
-        localStorage.setItem("contratos_indexados", JSON.stringify(item.datos));
+        window.__CONTRATOS_INDEXADOS__ = [...item.datos];
+        guardarMemoria("contratos_indexados", [...item.datos]);
         filasRegresadas.push(...item.datos);
     }
 
@@ -482,7 +514,7 @@ function restaurarBorradoAccidental(idRegistro) {
     }
 
     hist.splice(idx, 1);
-    localStorage.setItem("historial_borrados", JSON.stringify(hist));
+    guardarMemoria("historial_borrados", hist);
 
     try {
         window.dispatchEvent(new CustomEvent("reportes_actualizados", {

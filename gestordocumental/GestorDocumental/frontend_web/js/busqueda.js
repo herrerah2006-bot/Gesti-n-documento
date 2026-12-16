@@ -10,47 +10,75 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const URL_BACKEND = "https://gesti-n-documento.onrender.com";
     const RUTA_CONTRATOS = "/api/clientes";
-    const CACHE_TTL_MS = 60000; // 60 segundos
+    const CACHE_TTL_MS = 60000;
     const MAX_FILAS = 50;
 
+    const cacheMemoria = new Map();
     let registrosMemoria = [];
     let cargandoRed = false;
     let timerFiltro = null;
 
-    function obtenerClaveUsuario() {
-        try {
-            const sesion = JSON.parse(localStorage.getItem("sesion_usuario"));
-            const raw = sesion && (sesion.user || sesion.usuario)
-                ? String(sesion.user || sesion.usuario).trim().toLowerCase()
-                : "invitado";
-            return raw.replace(/[^a-z0-9_-]/g, "_") || "invitado";
-        } catch {
-            return "invitado";
-        }
+    function obtenerInstanciaSeguridad() {
+        return window.SeguridadCentral || window.seguridadCentral || null;
     }
 
-    const claveCache = `gd_busq_${obtenerClaveUsuario()}`;
+    function obtenerSesionActiva() {
+        const seg = obtenerInstanciaSeguridad();
+        if (seg) {
+            if (typeof seg.obtenerSesion === "function") {
+                const s = seg.obtenerSesion();
+                if (s) return s;
+            }
+            if (seg.sesionActual) return seg.sesionActual;
+            if (seg.sesion) return seg.sesion;
+        }
+        if (window.GestorPermisos && typeof window.GestorPermisos.obtenerSesion === "function") {
+            const s = window.GestorPermisos.obtenerSesion();
+            if (s) return s;
+        }
+        return window.__SESION_ACTIVA__ || null;
+    }
+
+    function obtenerHeadersAuth() {
+        const headers = { "Accept": "application/json" };
+        const seg = obtenerInstanciaSeguridad();
+        const sesion = obtenerSesionActiva();
+        const token = (seg && typeof seg.obtenerToken === "function" ? seg.obtenerToken() : "")
+            || sesion?.token
+            || sesion?.accessToken
+            || seg?.token
+            || "";
+        if (token) {
+            headers.Authorization = `Bearer ${String(token).trim()}`;
+        }
+        return headers;
+    }
+
+    function obtenerClaveUsuario() {
+        const sesion = obtenerSesionActiva();
+        const raw = sesion && (sesion.user || sesion.usuario || sesion.nombre)
+            ? String(sesion.user || sesion.usuario || sesion.nombre).trim().toLowerCase()
+            : "sesion_actual";
+        return raw.replace(/[^a-z0-9_-]/g, "_") || "sesion_actual";
+    }
+
+    function obtenerClaveCache() {
+        return `gd_busq_${obtenerClaveUsuario()}`;
+    }
 
     function leerCache() {
-        try {
-            const raw = sessionStorage.getItem(claveCache);
-            if (!raw) return null;
-            const parsed = JSON.parse(raw);
-            if (!parsed || !Array.isArray(parsed.items)) return null;
-            if (Date.now() - parsed.ts > CACHE_TTL_MS) {
-                sessionStorage.removeItem(claveCache);
-                return null;
-            }
-            return parsed.items;
-        } catch {
+        const clave = obtenerClaveCache();
+        const entrada = cacheMemoria.get(clave);
+        if (!entrada || !Array.isArray(entrada.items)) return null;
+        if (Date.now() - entrada.ts > CACHE_TTL_MS) {
+            cacheMemoria.delete(clave);
             return null;
         }
+        return entrada.items;
     }
 
     function guardarCache(items) {
-        try {
-            sessionStorage.setItem(claveCache, JSON.stringify({ ts: Date.now(), items }));
-        } catch { }
+        cacheMemoria.set(obtenerClaveCache(), { ts: Date.now(), items });
     }
 
     function obtenerFiltros() {
@@ -99,7 +127,8 @@ document.addEventListener("DOMContentLoaded", () => {
             const base = URL_BACKEND.replace(/\/+$/, "");
             const resp = await fetch(`${base}${RUTA_CONTRATOS}`, {
                 method: "GET",
-                headers: { "Accept": "application/json" }
+                credentials: "include",
+                headers: obtenerHeadersAuth()
             });
             if (resp.ok) {
                 const json = await resp.json();
@@ -210,6 +239,14 @@ document.addEventListener("DOMContentLoaded", () => {
         } finally {
             btnActualizar.disabled = false;
             btnActualizar.textContent = textoPrevio;
+        }
+    });
+
+    window.addEventListener("seguridad:sesion-actualizada", async () => {
+        registrosMemoria = [];
+        cacheMemoria.clear();
+        if (tieneFiltro()) {
+            await ejecutarFiltro();
         }
     });
 

@@ -5,6 +5,34 @@
     const CLAVE_HISTORIAL_BORRADOS = "historial_borrados";
     const CLAVE_ULTIMA_LIMPIEZA_HISTORIAL = "ultima_limpieza_historial_24h";
 
+    const almacenVigilanteMemoria = new Map();
+
+    function leerMemoriaVigilante(clave, defecto = null) {
+        if (almacenVigilanteMemoria.has(clave)) {
+            return almacenVigilanteMemoria.get(clave);
+        }
+        if (clave === CLAVE_HISTORIAL_BORRADOS) {
+            if (typeof window.obtenerHistorialBorrado === "function") {
+                try {
+                    const h = window.obtenerHistorialBorrado();
+                    if (Array.isArray(h)) return h;
+                } catch (_) {}
+            }
+            if (Array.isArray(window.__HISTORIAL_BORRADOS__)) {
+                return window.__HISTORIAL_BORRADOS__;
+            }
+        }
+        return defecto;
+    }
+
+    function guardarMemoriaVigilante(clave, valor) {
+        almacenVigilanteMemoria.set(clave, valor);
+        if (clave === CLAVE_HISTORIAL_BORRADOS) {
+            window.__HISTORIAL_BORRADOS__ = valor;
+        }
+        return true;
+    }
+
     let backendActivo = true;
     let ultimoChequeoOk = Date.now();
     let reintentandoConexion = false;
@@ -117,15 +145,9 @@
 
     function purgarHistorialCada24Horas() {
         const ahora = Date.now();
-        let hist = [];
+        const histPrev = leerMemoriaVigilante(CLAVE_HISTORIAL_BORRADOS, []);
+        const hist = Array.isArray(histPrev) ? histPrev : [];
         let purgados = 0;
-
-        try {
-            hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL_BORRADOS) || "[]");
-            if (!Array.isArray(hist)) hist = [];
-        } catch (_) {
-            hist = [];
-        }
 
         const vigentes = hist.filter((item) => {
             if (!item) return false;
@@ -140,16 +162,11 @@
         });
 
         if (vigentes.length !== hist.length) {
-            try {
-                localStorage.setItem(CLAVE_HISTORIAL_BORRADOS, JSON.stringify(vigentes));
-                notificarHistorialPurga();
-            } catch (_) {}
+            guardarMemoriaVigilante(CLAVE_HISTORIAL_BORRADOS, vigentes);
+            notificarHistorialPurga();
         }
 
-        try {
-            localStorage.setItem(CLAVE_ULTIMA_LIMPIEZA_HISTORIAL, String(ahora));
-        } catch (_) {}
-
+        guardarMemoriaVigilante(CLAVE_ULTIMA_LIMPIEZA_HISTORIAL, ahora);
         return purgados;
     }
 
@@ -170,24 +187,22 @@
             if (src.startsWith("blob:")) urls.add(src);
         });
 
-        try {
-            const hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL_BORRADOS) || "[]");
-            const ahora = Date.now();
-            if (Array.isArray(hist)) {
-                hist.forEach((entry) => {
-                    const ts = obtenerTimestampRegistro(entry);
-                    const edad = Number.isNaN(ts) ? VENTANA_PAPELERA_MS + 1 : ahora - ts;
-                    if (edad <= VENTANA_PAPELERA_MS && entry && entry.datos) {
-                        const datosArr = Array.isArray(entry.datos) ? entry.datos : [entry.datos];
-                        datosArr.forEach((d) => {
-                            if (d && typeof d.url === "string" && d.url.startsWith("blob:")) {
-                                urls.add(d.url);
-                            }
-                        });
-                    }
-                });
-            }
-        } catch (_) {}
+        const hist = leerMemoriaVigilante(CLAVE_HISTORIAL_BORRADOS, []);
+        const ahora = Date.now();
+        if (Array.isArray(hist)) {
+            hist.forEach((entry) => {
+                const ts = obtenerTimestampRegistro(entry);
+                const edad = Number.isNaN(ts) ? VENTANA_PAPELERA_MS + 1 : ahora - ts;
+                if (edad <= VENTANA_PAPELERA_MS && entry && entry.datos) {
+                    const datosArr = Array.isArray(entry.datos) ? entry.datos : [entry.datos];
+                    datosArr.forEach((d) => {
+                        if (d && typeof d.url === "string" && d.url.startsWith("blob:")) {
+                            urls.add(d.url);
+                        }
+                    });
+                }
+            });
+        }
 
         return urls;
     }
@@ -298,7 +313,7 @@
                 if (btn.id === "btnHistorialReporte") {
                     purgarHistorialCada24Horas();
                 }
-                if (btn.hasAttribute("disabled")) {
+                if (btn.hasAttribute("data-vigilar-accion") && btn.hasAttribute("disabled")) {
                     btn.removeAttribute("disabled");
                 }
                 if (!backendActivo || Date.now() - ultimoChequeoOk > INTERVALO_VIGIA_MS * 2) {
@@ -354,6 +369,7 @@
 
     window.addEventListener("pageshow", purgarHistorialCada24Horas);
 
+    window.purgarHistorialCada24Horas = purgarHistorialCada24Horas;
     window.VigilanteSistema = {
         verificarServidor: () => despertarOComprobarServidor(true),
         limpiarSeguro: limpiezaSeguraMemoria,

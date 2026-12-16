@@ -1,40 +1,6 @@
 window.IndexamientoStorage = (() => {
-    const DB_NAME = "CuartosIndexamientoDB";
-    const DB_VERSION = 1;
-    const STORE_PDFS = "pdfs_por_usuario";
+    const memoriaTemporal = new Map();
     const bs = window.baseSistema || null;
-
-    let dbPromise = null;
-
-    const leerJson = (clave, defecto = null) =>
-        bs ? bs.leerDato(clave, defecto) : (() => {
-            try {
-                const raw = localStorage.getItem(clave);
-                return raw !== null ? JSON.parse(raw) : defecto;
-            } catch (_) {
-                return defecto;
-            }
-        })();
-
-    const guardarJson = (clave, valor) => {
-        if (bs) return bs.guardarDato(clave, valor);
-        try {
-            localStorage.setItem(clave, JSON.stringify(valor));
-            return true;
-        } catch (_) {
-            return false;
-        }
-    };
-
-    const borrarLocal = (clave) => {
-        if (bs) return bs.borrarClave(clave);
-        try {
-            localStorage.removeItem(clave);
-            return true;
-        } catch (_) {
-            return false;
-        }
-    };
 
     function sanitizarParte(valor) {
         return String(valor || "")
@@ -56,8 +22,30 @@ window.IndexamientoStorage = (() => {
     }
 
     function obtenerSesionActual() {
-        const s = bs ? bs.obtenerSesion() : leerJson("sesion_usuario", null);
-        return s && typeof s === "object" ? s : null;
+        const sc = window.seguridadCentral;
+        if (sc) {
+            if (typeof sc.tieneSesionValida === "function" && !sc.tieneSesionValida()) {
+                return null;
+            }
+            if (sc.sesionActual && typeof sc.sesionActual === "object") {
+                return sc.sesionActual;
+            }
+        }
+        if (bs && typeof bs.obtenerSesion === "function") {
+            const s = bs.obtenerSesion();
+            return s && typeof s === "object" ? s : null;
+        }
+        return null;
+    }
+
+    async function asegurarSesionCargada() {
+        const sc = window.seguridadCentral;
+        if (sc && typeof sc.esperarSesion === "function") {
+            try {
+                await sc.esperarSesion();
+            } catch (_) {}
+        }
+        return obtenerSesionActual();
     }
 
     function obtenerRolActual() {
@@ -67,14 +55,14 @@ window.IndexamientoStorage = (() => {
 
     function obtenerUsuarioIndexadorActual() {
         const s = obtenerSesionActual();
-        const nombre = s && (s.correo || s.email || s.user || s.usuario || s.nombre);
+        const nombre = s && (s.usuario || s.correo || s.email || s.user || s.nombre);
         return nombre ? String(nombre).trim() : "desconocido";
     }
 
     function obtenerClaveUsuarioActual(rolOverride = null) {
         const s = obtenerSesionActual();
         const base = sanitizarClaveUsuario(
-            s && (s.correo || s.email || s.user || s.usuario || s.nombre)
+            s && (s.usuario || s.correo || s.email || s.user || s.nombre)
         );
         if (base === "invitado") return "invitado";
 
@@ -105,23 +93,17 @@ window.IndexamientoStorage = (() => {
     const claveBorradorInput = (inputId, usuarioClave = obtenerClaveUsuarioActual()) =>
         `borrador_${usuarioClave}_${inputId}`;
 
-    const claveDbArchivoUsuario = (nombreArchivo, usuarioClave = obtenerClaveUsuarioActual()) =>
-        `${usuarioClave}::${nombreArchivo}`;
-
-    const claveDbLoteReporte = (nombreArchivo) =>
-        `lote_reporte::${nombreArchivo}`;
-
     const obtenerCorteActualEtiqueta = () =>
         (new Date().getHours() < 12 ? "AM - Corte 1" : "PM - Corte 2");
 
     function obtenerContadorSiCuarto(usuarioClave = obtenerClaveUsuarioActual()) {
-        const val = parseInt(leerJson(claveContadorSiCuarto(usuarioClave), "0"), 10);
+        const val = parseInt(memoriaTemporal.get(claveContadorSiCuarto(usuarioClave)) ?? "0", 10);
         return Number.isNaN(val) || val < 0 ? 0 : val;
     }
 
     function guardarContadorSiCuarto(valor, usuarioClave = obtenerClaveUsuarioActual()) {
         const limpio = Math.max(0, parseInt(valor, 10) || 0);
-        guardarJson(claveContadorSiCuarto(usuarioClave), String(limpio));
+        memoriaTemporal.set(claveContadorSiCuarto(usuarioClave), limpio);
         return limpio;
     }
 
@@ -138,245 +120,92 @@ window.IndexamientoStorage = (() => {
 
     function guardarDocumentoActivoEnCuarto(nombreDoc, usuarioClave = obtenerClaveUsuarioActual()) {
         if (!nombreDoc) return;
-        try {
-            sessionStorage.setItem(claveDocActivoUsuario(usuarioClave), nombreDoc);
-        } catch (_) {}
-    }
-
-    function abrirDbCuarto() {
-        if (!window.indexedDB) {
-            return Promise.reject(new Error("IndexedDB no disponible"));
-        }
-        if (dbPromise) return dbPromise;
-
-        dbPromise = new Promise((resolve, reject) => {
-            const req = indexedDB.open(DB_NAME, DB_VERSION);
-            req.onupgradeneeded = () => {
-                if (!req.result.objectStoreNames.contains(STORE_PDFS)) {
-                    req.result.createObjectStore(STORE_PDFS);
-                }
-            };
-            req.onsuccess = () => {
-                const db = req.result;
-                db.onclose = () => { dbPromise = null; };
-                resolve(db);
-            };
-            req.onerror = () => {
-                dbPromise = null;
-                reject(req.error);
-            };
-        });
-
-        return dbPromise;
-    }
-
-    async function guardarPdfEnStore(claveDb, nombre, tipo, buffer) {
-        const db = await abrirDbCuarto();
-        await new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE_PDFS, "readwrite");
-            tx.objectStore(STORE_PDFS).put({ nombre, tipo, buffer }, claveDb);
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
-        });
-    }
-
-    async function obtenerItemPdfPorClave(claveDb) {
-        if (!claveDb) return null;
-        try {
-            const db = await abrirDbCuarto();
-            return await new Promise((resolve) => {
-                const tx = db.transaction(STORE_PDFS, "readonly");
-                const req = tx.objectStore(STORE_PDFS).get(claveDb);
-                req.onsuccess = () => resolve(req.result || null);
-                req.onerror = () => resolve(null);
-            });
-        } catch (_) {
-            return null;
-        }
-    }
-
-    async function obtenerUrlPdfPorClave(claveDb) {
-        const item = await obtenerItemPdfPorClave(claveDb);
-        if (!item || !item.buffer) return null;
-        return URL.createObjectURL(new Blob([item.buffer], { type: item.tipo || "application/pdf" }));
+        memoriaTemporal.set(claveDocActivoUsuario(usuarioClave), nombreDoc);
     }
 
     async function guardarPdfCuartoUsuario(archivo, usuarioClave = obtenerClaveUsuarioActual()) {
         if (!archivo || !archivo.name) return;
         try {
             const buffer = await archivo.arrayBuffer();
-            await guardarPdfEnStore(
-                claveDbArchivoUsuario(archivo.name, usuarioClave),
-                archivo.name,
-                archivo.type || "application/pdf",
+            memoriaTemporal.set(`${usuarioClave}::${archivo.name}`, {
+                nombre: archivo.name,
+                tipo: archivo.type || "application/pdf",
                 buffer
-            );
-        } catch (err) {
-            console.warn("No se pudo guardar PDF en el cuarto del usuario:", err);
-        }
+            });
+        } catch (_) {}
     }
 
-    const obtenerUrlPdfCuartoUsuario = (nombreArchivo, usuarioClave = obtenerClaveUsuarioActual()) =>
-        nombreArchivo ? obtenerUrlPdfPorClave(claveDbArchivoUsuario(nombreArchivo, usuarioClave)) : Promise.resolve(null);
+    async function obtenerUrlPdfCuartoUsuario(nombreArchivo, usuarioClave = obtenerClaveUsuarioActual()) {
+        if (!nombreArchivo) return null;
+        const item = memoriaTemporal.get(`${usuarioClave}::${nombreArchivo}`);
+        if (!item || !item.buffer) return null;
+        return URL.createObjectURL(new Blob([item.buffer], { type: item.tipo || "application/pdf" }));
+    }
 
-    async function guardarPdfLoteReporte(
-        nombreArchivoGenerado,
-        docActual,
-        usuarioClave = obtenerClaveUsuarioActual()
-    ) {
+    async function guardarPdfLoteReporte(nombreArchivoGenerado, docActual) {
         if (!nombreArchivoGenerado || !docActual) return;
         try {
-            let buffer = null;
-            let tipo = "application/pdf";
-
-            if (docActual.nombre) {
-                const itemCuarto = await obtenerItemPdfPorClave(
-                    claveDbArchivoUsuario(docActual.nombre, usuarioClave)
-                );
-                if (itemCuarto && itemCuarto.buffer) {
-                    buffer = itemCuarto.buffer;
-                    tipo = itemCuarto.tipo || "application/pdf";
-                }
-            }
-
-            if (!buffer && docActual.url && (docActual.url.startsWith("blob:") || docActual.url.startsWith("data:"))) {
+            if (docActual.url && (docActual.url.startsWith("blob:") || docActual.url.startsWith("data:"))) {
                 const resp = await fetch(docActual.url);
                 const blob = await resp.blob();
-                tipo = blob.type || "application/pdf";
-                buffer = await blob.arrayBuffer();
+                const buffer = await blob.arrayBuffer();
+                memoriaTemporal.set(`lote_reporte::${nombreArchivoGenerado}`, {
+                    nombre: nombreArchivoGenerado,
+                    tipo: blob.type || "application/pdf",
+                    buffer
+                });
             }
-
-            if (!buffer) return;
-            await guardarPdfEnStore(claveDbLoteReporte(nombreArchivoGenerado), nombreArchivoGenerado, tipo, buffer);
-        } catch (err) {
-            console.warn("No se pudo guardar PDF en lote de reporte:", err);
-        }
+        } catch (_) {}
     }
 
-    const obtenerUrlPdfLoteReporte = (nombreArchivo) =>
-        nombreArchivo ? obtenerUrlPdfPorClave(claveDbLoteReporte(nombreArchivo)) : Promise.resolve(null);
+    async function obtenerUrlPdfLoteReporte(nombreArchivo) {
+        if (!nombreArchivo) return null;
+        const item = memoriaTemporal.get(`lote_reporte::${nombreArchivo}`);
+        if (!item || !item.buffer) return null;
+        return URL.createObjectURL(new Blob([item.buffer], { type: item.tipo || "application/pdf" }));
+    }
 
     function acumularDocumentoEnLoteReporte(datosContrato, nombreArchivoGenerado, corteEtiqueta) {
-        try {
-            const loteActual = leerJson("lote_reportes_pendientes", []);
-            const lista = Array.isArray(loteActual) ? loteActual : [];
-            lista.push({
-                idLote: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-                nombreArchivo: nombreArchivoGenerado,
-                corte: corteEtiqueta,
-                fechaProceso: datosContrato.fechaProceso,
-                fechaContrato: datosContrato.fechaContrato,
-                nroDistribuidor: datosContrato.nroDistribuidor,
-                nroContrato: datosContrato.nroContrato,
-                nombreCliente: datosContrato.nombreCliente,
-                observaciones: datosContrato.observaciones,
-                nombreEmpresa: datosContrato.nombreEmpresa,
-                codigoEmpresa: datosContrato.codigoEmpresa,
-                areaEmpresa: datosContrato.areaEmpresa,
-                usuarioIndexo: datosContrato.usuarioIndexo,
-                horaRegistro: datosContrato.horaRegistro,
-                fechaRegistro: datosContrato.fechaRegistro,
-                exportado: false
-            });
-            guardarJson("lote_reportes_pendientes", lista);
-        } catch (err) {
-            console.warn("No se pudo acumular el registro en lote_reportes_pendientes:", err);
-        }
+        const actual = memoriaTemporal.get("lote_reportes_pendientes");
+        const lista = Array.isArray(actual) ? actual : [];
+        lista.push({
+            idLote: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            nombreArchivo: nombreArchivoGenerado,
+            corte: corteEtiqueta,
+            ...datosContrato,
+            exportado: false
+        });
+        memoriaTemporal.set("lote_reportes_pendientes", lista);
     }
 
     function guardarListaArchivosSegura(listaArchivos, usuarioClave = obtenerClaveUsuarioActual()) {
-        try {
-            const versionLigera = (Array.isArray(listaArchivos) ? listaArchivos : []).map((doc) => {
-                if (!doc) return doc;
-                if (doc.url && (
-                    (doc.url.startsWith("data:") && doc.url.length > 1500000) ||
-                    doc.url.startsWith("blob:")
-                )) {
-                    return { nombre: doc.nombre, url: null, esPesado: true };
-                }
-                return doc;
-            });
-            guardarJson(claveSesionArchivos(usuarioClave), versionLigera);
-        } catch (e) {
-            console.warn("No se pudo persistir toda la cola en localStorage por tamaño:", e);
-        }
+        const copia = Array.isArray(listaArchivos) ? listaArchivos.map((doc) => ({ ...doc })) : [];
+        memoriaTemporal.set(claveSesionArchivos(usuarioClave), copia);
     }
 
-    async function limpiarDatosUsuario(identificadorUsuario, rol = null) {
+    function limpiarTodaMemoria() {
+        memoriaTemporal.clear();
+    }
+
+    async function limpiarDatosUsuario(identificadorUsuario) {
         const base = sanitizarClaveUsuario(identificadorUsuario);
         if (!base || base === "invitado") return;
-
-        const rolFiltro = rol ? sanitizarRol(rol) : null;
-        const prefijoRol = rolFiltro ? `${base}__${rolFiltro}` : base;
-
-        try {
-            for (let i = localStorage.length - 1; i >= 0; i--) {
-                const key = localStorage.key(i);
-                if (!key) continue;
-
-                const coincideClave =
-                    key === claveSesionArchivos(base) ||
-                    key === claveDocActivoUsuario(base) ||
-                    key === claveContadorSiCuarto(base) ||
-                    key.startsWith(`lista_de_archivos_sesion_${prefijoRol}`) ||
-                    key.startsWith(`doc_activo_cuarto_${prefijoRol}`) ||
-                    key.startsWith(`contador_si_cuarto_${prefijoRol}`) ||
-                    key.startsWith(`borrador_${prefijoRol}`);
-
-                if (coincideClave) borrarLocal(key);
+        for (const clave of Array.from(memoriaTemporal.keys())) {
+            if (clave.includes(base)) {
+                memoriaTemporal.delete(clave);
             }
-        } catch (_) {}
-
-        try {
-            sessionStorage.removeItem(claveDocActivoUsuario(base));
-            if (rolFiltro) {
-                sessionStorage.removeItem(claveDocActivoUsuario(claveBaseRol(base, rolFiltro)));
-            }
-        } catch (_) {}
-
-        try {
-            const db = await abrirDbCuarto();
-            await new Promise((resolve) => {
-                const tx = db.transaction(STORE_PDFS, "readwrite");
-                const store = tx.objectStore(STORE_PDFS);
-                const req = store.getAllKeys();
-                req.onsuccess = () => {
-                    (req.result || []).forEach((k) => {
-                        const keyStr = String(k);
-                        if (
-                            keyStr.startsWith(`${base}::`) ||
-                            keyStr.startsWith(`${prefijoRol}__`) ||
-                            keyStr.startsWith(`${prefijoRol}::`)
-                        ) {
-                            store.delete(k);
-                        }
-                    });
-                    resolve();
-                };
-                req.onerror = () => resolve();
-            });
-        } catch (_) {}
+        }
     }
 
-    async function resetearCuentaPorCorreo(correoOusuario, rol = null, reiniciarContadorCero = true) {
-        const base = sanitizarClaveUsuario(correoOusuario);
-        if (!base || base === "invitado") return;
-
-        await limpiarDatosUsuario(base, rol);
-
-        if (reiniciarContadorCero) {
-            const claveObjetivo = rol ? claveBaseRol(base, rol) : base;
-            guardarJson(claveContadorSiCuarto(claveObjetivo), "0");
-            guardarJson(claveSesionArchivos(claveObjetivo), []);
-            try {
-                sessionStorage.removeItem(claveDocActivoUsuario(claveObjetivo));
-            } catch (_) {}
-        }
+    async function resetearCuentaPorCorreo(correoOusuario) {
+        await limpiarDatosUsuario(correoOusuario);
     }
 
     return {
         sanitizarClaveUsuario,
         sanitizarRol,
+        obtenerSesionActual,
+        asegurarSesionCargada,
         obtenerRolActual,
         obtenerClaveUsuarioActual,
         obtenerUsuarioIndexadorActual,
@@ -397,6 +226,7 @@ window.IndexamientoStorage = (() => {
         obtenerUrlPdfLoteReporte,
         acumularDocumentoEnLoteReporte,
         guardarListaArchivosSegura,
+        limpiarTodaMemoria,
         limpiarDatosUsuario,
         resetearCuentaPorCorreo
     };

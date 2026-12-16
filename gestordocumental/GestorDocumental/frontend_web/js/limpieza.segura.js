@@ -2,6 +2,7 @@ window.LimpiezaBasuraSegura = (() => {
     const CLAVE_ULTIMA_LIMPIEZA = "reportes_ultima_limpieza_basura_ts";
     const INTERVALO_REVISION_MS = 6 * 60 * 60 * 1000; // Revisa cada 6 horas
     const MARGEN_GRACIA_MS = 7 * 24 * 60 * 60 * 1000; // 7 días de margen por si una fila regresa
+    const almacenLimpiezaMemoria = new Map();
 
     function normalizarNombrePdf(reg) {
         const folio = String(reg?.nroContrato ?? reg?.no_folio ?? reg?.folio ?? "").trim();
@@ -101,30 +102,21 @@ window.LimpiezaBasuraSegura = (() => {
         const ahora = Date.now();
         const prefijos = ["tmp_basura_", "cache_temp_reportes_"];
 
-        try {
-            for (let i = localStorage.length - 1; i >= 0; i--) {
-                const clave = localStorage.key(i);
-                if (!clave) continue;
-                if (!prefijos.some((p) => clave.startsWith(p))) continue;
-
-                try {
-                    const raw = localStorage.getItem(clave);
-                    const data = raw ? JSON.parse(raw) : null;
-                    const ts = Number(data?.ts || data?.guardadoEn || 0);
-                    if (ts && (ahora - ts) > MARGEN_GRACIA_MS) {
-                        localStorage.removeItem(clave);
-                        borradas++;
-                    }
-                } catch (_) {}
+        for (const [clave, data] of almacenLimpiezaMemoria.entries()) {
+            if (!clave || !prefijos.some((p) => clave.startsWith(p))) continue;
+            const ts = Number(data?.ts || data?.guardadoEn || 0);
+            if (ts && (ahora - ts) > MARGEN_GRACIA_MS) {
+                almacenLimpiezaMemoria.delete(clave);
+                borradas++;
             }
-        } catch (_) {}
+        }
 
         return borradas;
     }
 
     async function ejecutar(obtenerRegistrosActivosFn, { forzar = false } = {}) {
         const ahora = Date.now();
-        const ultima = Number(localStorage.getItem(CLAVE_ULTIMA_LIMPIEZA) || 0);
+        const ultima = Number(almacenLimpiezaMemoria.get(CLAVE_ULTIMA_LIMPIEZA) || 0);
 
         if (!forzar && ultima && (ahora - ultima) < INTERVALO_REVISION_MS) {
             return { ejecutado: false, pdfsBorrados: 0, cacheBorrada: 0 };
@@ -138,7 +130,7 @@ window.LimpiezaBasuraSegura = (() => {
         const cacheBorrada = limpiarCacheTemporalVencida();
 
         if (!resPdfs.omitidoPorSeguridad) {
-            localStorage.setItem(CLAVE_ULTIMA_LIMPIEZA, String(ahora));
+            almacenLimpiezaMemoria.set(CLAVE_ULTIMA_LIMPIEZA, ahora);
         }
 
         return {

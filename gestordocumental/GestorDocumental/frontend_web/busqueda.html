@@ -106,33 +106,60 @@
 
     </div>
 
+    <script src="js/seguridad-central.js"></script>
     <script src="js/nav.js"></script>
     <script src="js/busqueda.js"></script>
     <script src="js/vigilante-sistema.js"></script>
-    <script src="js/seguridad-central.js"></script>
     <script>
-        document.addEventListener("DOMContentLoaded", () => {
-            let sesion = null;
-            try { sesion = JSON.parse(localStorage.getItem("sesion_usuario")); } catch { }
+        document.addEventListener("DOMContentLoaded", async () => {
+            const obtenerSesionActivaVista = () => {
+                const seg = window.SeguridadCentral || window.seguridadCentral;
+                if (seg && typeof seg.obtenerSesion === "function") {
+                    const s = seg.obtenerSesion();
+                    if (s) return s;
+                }
+                return window.__SESION_ACTIVA__ || null;
+            };
 
-            const rol = sesion && sesion.rol ? sesion.rol : "lector";
-            const esAdmin = rol === "administrador";
-            const nombreMostrar = sesion && sesion.user ? sesion.user : "Usuario";
+            const pintarHeaderYRolBusqueda = () => {
+                const sesion = obtenerSesionActivaVista();
+                const rolDetectado = String(sesion?.rol || sesion?.role || "").trim().toLowerCase();
+                const rol = ["administrador", "usuario", "lector"].includes(rolDetectado) ? rolDetectado : "lector";
+                const esAdmin = rol === "administrador";
+                const nombreMostrar = String(sesion?.usuario || sesion?.user || sesion?.nombre || "Usuario").trim() || "Usuario";
 
-            document.getElementById("headerUsuarioTexto").textContent = nombreMostrar;
-            document.getElementById("headerRolBadge").textContent = rol;
-            document.getElementById("headerInicialAvatar").textContent = nombreMostrar.charAt(0).toUpperCase() || "U";
+                const elUsuario = document.getElementById("headerUsuarioTexto");
+                const elBadge = document.getElementById("headerRolBadge");
+                const elAvatar = document.getElementById("headerInicialAvatar");
+                const avisoRol = document.getElementById("avisoRolBusqueda");
+                const btnBorrarTabla = document.getElementById("btnBorrarTablaContratos");
 
-            const avisoRol = document.getElementById("avisoRolBusqueda");
-            if (esAdmin) {
-                avisoRol.textContent = "Modo Administrador: consulta y borrado de tabla.";
-                avisoRol.className = "text-amber-700 font-medium";
-                document.getElementById("btnBorrarTablaContratos").classList.remove("hidden");
-            } else if (rol === "usuario") {
-                avisoRol.textContent = "Modo Usuario: consulta y búsqueda operativa.";
-            } else {
-                avisoRol.textContent = "Modo Lector: solo consulta de registros.";
+                if (elUsuario) elUsuario.textContent = nombreMostrar;
+                if (elBadge) elBadge.textContent = rol;
+                if (elAvatar) elAvatar.textContent = nombreMostrar.charAt(0).toUpperCase() || "U";
+
+                if (avisoRol) {
+                    if (esAdmin) {
+                        avisoRol.textContent = "Modo Administrador: consulta y borrado de tabla.";
+                        avisoRol.className = "text-amber-700 font-medium";
+                    } else if (rol === "usuario") {
+                        avisoRol.textContent = "Modo Usuario: consulta y búsqueda operativa.";
+                        avisoRol.className = "text-indigo-700 font-medium";
+                    } else {
+                        avisoRol.textContent = "Modo Lector: solo consulta de registros.";
+                        avisoRol.className = "text-gray-500";
+                    }
+                }
+
+                btnBorrarTabla?.classList.toggle("hidden", !esAdmin);
+            };
+
+            const seg = window.SeguridadCentral || window.seguridadCentral;
+            if (seg && typeof seg.esperarSesion === "function") {
+                await seg.esperarSesion();
             }
+            pintarHeaderYRolBusqueda();
+            window.addEventListener("seguridad:sesion-actualizada", pintarHeaderYRolBusqueda);
         });
     </script>
 </body>

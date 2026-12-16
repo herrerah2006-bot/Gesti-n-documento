@@ -23,6 +23,7 @@ class ModuloLogin extends BaseSistema {
         this.tokenAprobacionActual = "";
         this.rafFondoId = null;
         this.ultimoMouse = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+        this._estadoLoginMemoria = new Map();
 
         this.cachearElementos();
         this.exponerHelperUrl();
@@ -63,7 +64,7 @@ class ModuloLogin extends BaseSistema {
     }
 
     obtenerUrlBackend() {
-        if (typeof window.obtenerUrlBaseBackend === "function") {
+        if (typeof window.obtenerUrlBaseBackend === "function" && window.obtenerUrlBaseBackend !== this.obtenerUrlBackend) {
             return window.obtenerUrlBaseBackend();
         }
         return ModuloLogin.URL_BACKEND;
@@ -106,24 +107,15 @@ class ModuloLogin extends BaseSistema {
         if (typeof this.leerTexto === "function") {
             return this.leerTexto(clave, defecto);
         }
-        try {
-            const v = localStorage.getItem(clave);
-            return v !== null ? v : defecto;
-        } catch (_) {
-            return defecto;
-        }
+        return this._estadoLoginMemoria.has(clave) ? String(this._estadoLoginMemoria.get(clave)) : defecto;
     }
 
     guardarTextoSeguro(clave, valor) {
         if (typeof this.guardarTexto === "function") {
             return this.guardarTexto(clave, valor);
         }
-        try {
-            localStorage.setItem(clave, String(valor ?? ""));
-            return true;
-        } catch (_) {
-            return false;
-        }
+        this._estadoLoginMemoria.set(clave, String(valor ?? ""));
+        return true;
     }
 
     obtenerIndiceFraseDiaria(total) {
@@ -316,6 +308,31 @@ class ModuloLogin extends BaseSistema {
             this.mostrarErrorLogin("⚠ El usuario no tiene un rol válido asignado en la base de datos.");
             return;
         }
+
+        const sesionNormalizada = {
+            user: usuarioData.user,
+            usuario: usuarioData.user,
+            email: usuarioData.email || "",
+            correo: usuarioData.email || "",
+            rol: usuarioData.rol,
+            ...(usuarioData.token ? { token: usuarioData.token } : {})
+        };
+        window.__SESION_ACTIVA__ = sesionNormalizada;
+
+        const seg = window.seguridadCentral || window.SeguridadCentral;
+        if (seg && typeof seg.establecerSesion === "function") {
+            try { seg.establecerSesion(sesionNormalizada); } catch (_) {}
+        } else if (seg) {
+            seg.sesionActual = sesionNormalizada;
+            if (usuarioData.token) seg.token = usuarioData.token;
+        }
+
+        try {
+            window.dispatchEvent(new CustomEvent("seguridad:sesion-actualizada", {
+                detail: { sesion: sesionNormalizada }
+            }));
+        } catch (_) {}
+
         this.guardarTextoSeguro("ultimo_usuario_despedida", usuarioData.user);
         window.location.href = ModuloLogin.DESTINO_POST_LOGIN;
     }
@@ -458,7 +475,12 @@ class ModuloLogin extends BaseSistema {
                 return;
             }
 
-            this.completarIngreso({ user: data.usuario, email: data.correo, rol: data.rol });
+            this.completarIngreso({
+                user: data.usuario,
+                email: data.correo,
+                rol: data.rol,
+                token: data.token
+            });
         });
 
         this.formRegistro?.addEventListener("submit", async (e) => {
@@ -529,7 +551,12 @@ class ModuloLogin extends BaseSistema {
                 this.mostrarErrorLogin(`⚠ ${data.mensaje || "El enlace de activación no es válido o ya fue usado."}`);
             } else {
                 alert(`✔ ${data.mensaje || "Cuenta activada en MySQL."}`);
-                this.completarIngreso({ user: data.usuario, email: data.correo, rol: data.rol });
+                this.completarIngreso({
+                    user: data.usuario,
+                    email: data.correo,
+                    rol: data.rol,
+                    token: data.token
+                });
                 return;
             }
         }

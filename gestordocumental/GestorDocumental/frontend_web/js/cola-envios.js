@@ -1,6 +1,7 @@
 const CLAVE_ENVIOS_PENDIENTES = "envios_pendientes_backend";
 const URL_BACKEND_EXTERNO = "https://gesti-n-documento.onrender.com";
 
+const colaMemoria = new Map();
 let reintentandoEnvios = false;
 
 function obtenerUrlBaseBackend() {
@@ -16,27 +17,36 @@ function obtenerUrlBaseBackend() {
     return "http://192.168.168.64:8080";
 }
 
+function obtenerTokenSesion() {
+    const seg = window.SeguridadCentral || window.seguridadCentral;
+    if (!seg) return "";
+    if (typeof seg.obtenerToken === "function") {
+        try {
+            const t = seg.obtenerToken();
+            if (t) return String(t).trim();
+        } catch (_) {}
+    }
+    const sesion = typeof seg.obtenerSesion === "function" ? seg.obtenerSesion() : (seg.sesionActual || seg.sesion);
+    const token = sesion?.token || sesion?.accessToken || seg.token || "";
+    return token ? String(token).trim() : "";
+}
+
 function leerColaEnviosPendientes() {
     if (window.baseSistema && typeof window.baseSistema.leerDato === "function") {
         const datos = window.baseSistema.leerDato(CLAVE_ENVIOS_PENDIENTES, []);
         return Array.isArray(datos) ? datos : [];
     }
-    try {
-        const raw = JSON.parse(localStorage.getItem(CLAVE_ENVIOS_PENDIENTES) || "[]");
-        return Array.isArray(raw) ? raw : [];
-    } catch (_) {
-        return [];
-    }
+    const datos = colaMemoria.get(CLAVE_ENVIOS_PENDIENTES);
+    return Array.isArray(datos) ? datos : [];
 }
 
 function guardarColaEnviosPendientes(cola) {
+    const lista = Array.isArray(cola) ? cola : [];
     if (window.baseSistema && typeof window.baseSistema.guardarDato === "function") {
-        window.baseSistema.guardarDato(CLAVE_ENVIOS_PENDIENTES, cola);
+        window.baseSistema.guardarDato(CLAVE_ENVIOS_PENDIENTES, lista);
         return;
     }
-    try {
-        localStorage.setItem(CLAVE_ENVIOS_PENDIENTES, JSON.stringify(cola));
-    } catch (_) {}
+    colaMemoria.set(CLAVE_ENVIOS_PENDIENTES, lista);
 }
 
 function encolarEnvioPendiente(endpoint, payload, idUnicoFila = "") {
@@ -87,10 +97,17 @@ async function enviarJsonConConfirmacion(endpoint, payload, timeoutMs = 12000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+    const headers = { "Content-Type": "application/json; charset=UTF-8" };
+    const token = obtenerTokenSesion();
+    if (token) {
+        headers.Authorization = `Bearer ${token}`;
+    }
+
     try {
         const res = await fetch(url, {
             method: "POST",
-            headers: { "Content-Type": "application/json; charset=UTF-8" },
+            headers,
+            credentials: "include",
             body: JSON.stringify(payload),
             signal: controller.signal
         });

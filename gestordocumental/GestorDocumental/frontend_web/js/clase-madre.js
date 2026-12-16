@@ -4,6 +4,7 @@ class BaseSistema {
 
     constructor(nombreModulo = "modulo") {
         this.nombreModulo = nombreModulo;
+        this._almacenMemoria = new Map();
     }
 
     obtenerUrlBackend() {
@@ -23,6 +24,19 @@ class BaseSistema {
         return BaseSistema.URL_BACKEND_DEFECTO;
     }
 
+    obtenerTokenSesion() {
+        const seg = window.seguridadCentral || window.SeguridadCentral;
+        if (seg && typeof seg.obtenerToken === "function") {
+            try {
+                const t = seg.obtenerToken();
+                if (t) return String(t).trim();
+            } catch (_) {}
+        }
+        const sesion = this.obtenerSesion();
+        const token = sesion?.token || sesion?.accessToken || seg?.token || "";
+        return token ? String(token).trim() : "";
+    }
+
     async pedirJson(ruta, opciones = {}) {
         const base = this.obtenerUrlBackend();
         const url = ruta.startsWith("http")
@@ -35,15 +49,21 @@ class BaseSistema {
             opciones.timeoutMs || BaseSistema.TIEMPO_ESPERA_MS
         );
 
+        const headers = {
+            "Content-Type": "application/json",
+            ...(opciones.headers || {})
+        };
+        const token = this.obtenerTokenSesion();
+        if (token && !headers.Authorization) {
+            headers.Authorization = `Bearer ${token}`;
+        }
+
         try {
             const resp = await fetch(url, {
                 ...opciones,
                 credentials: opciones.credentials || "include",
                 signal: controlador.signal,
-                headers: {
-                    "Content-Type": "application/json",
-                    ...(opciones.headers || {})
-                }
+                headers
             });
             const data = await resp.json().catch(() => ({}));
             return { ok: resp.ok, status: resp.status, data };
@@ -64,56 +84,39 @@ class BaseSistema {
     }
 
     leerDato(clave, defecto = null) {
-        try {
-            const raw = localStorage.getItem(clave);
-            return raw !== null ? JSON.parse(raw) : defecto;
-        } catch (_) {
-            return defecto;
-        }
+        if (!this._almacenMemoria.has(clave)) return defecto;
+        return this._almacenMemoria.get(clave);
     }
 
     guardarDato(clave, valor) {
-        try {
-            localStorage.setItem(clave, JSON.stringify(valor));
-            return true;
-        } catch (_) {
-            return false;
-        }
+        this._almacenMemoria.set(clave, valor);
+        return true;
     }
 
     leerTexto(clave, defecto = "") {
-        try {
-            const raw = localStorage.getItem(clave);
-            return raw !== null ? raw : defecto;
-        } catch (_) {
-            return defecto;
-        }
+        if (!this._almacenMemoria.has(clave)) return defecto;
+        const val = this._almacenMemoria.get(clave);
+        return val !== null && val !== undefined ? String(val) : defecto;
     }
 
     guardarTexto(clave, valor) {
-        try {
-            localStorage.setItem(clave, String(valor ?? ""));
-            return true;
-        } catch (_) {
-            return false;
-        }
+        this._almacenMemoria.set(clave, String(valor ?? ""));
+        return true;
     }
 
     borrarClave(clave) {
-        try {
-            localStorage.removeItem(clave);
-            return true;
-        } catch (_) {
-            return false;
-        }
+        return this._almacenMemoria.delete(clave);
     }
 
     obtenerSesion() {
-        const seg = window.seguridadCentral;
+        const seg = window.seguridadCentral || window.SeguridadCentral;
         if (seg && typeof seg.tieneSesionValida === "function" && seg.tieneSesionValida()) {
             return seg.sesionActual;
         }
-        return null;
+        if (seg && typeof seg.obtenerSesion === "function") {
+            return seg.obtenerSesion();
+        }
+        return window.__SESION_ACTIVA__ || null;
     }
 
     obtenerUsuarioActual(defecto = "") {
@@ -124,7 +127,7 @@ class BaseSistema {
 
     obtenerRolActual(defecto = "") {
         const sesion = this.obtenerSesion();
-        const rol = sesion && sesion.rol;
+        const rol = sesion && (sesion.rol || sesion.role);
         return rol && String(rol).trim() ? String(rol).trim().toLowerCase() : defecto;
     }
 

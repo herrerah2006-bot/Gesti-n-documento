@@ -1,48 +1,80 @@
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
     const CLAVE_HISTORIAL_TIEMPOS = "historial_borrados_control_tiempos";
     const CLAVE_RESPALDO_TIEMPOS = "control_tiempos";
     const CLAVE_REPORTES_LOCAL = "contratos_indexados";
     const CACHE_TTL_MS = 45000;
     const FETCH_TIMEOUT_MS = 10000;
     const bs = window.baseSistema || null;
+    const almacenLocalMemoria = new Map();
+    const cacheTiemposMemoria = new Map();
 
     const leerJson = (clave, defecto = null) => {
-        if (bs) return bs.leerDato(clave, defecto);
-        try {
-            const raw = localStorage.getItem(clave);
-            return raw !== null ? JSON.parse(raw) : defecto;
-        } catch {
-            return defecto;
-        }
+        if (bs && typeof bs.leerDato === "function") return bs.leerDato(clave, defecto);
+        return almacenLocalMemoria.has(clave) ? almacenLocalMemoria.get(clave) : defecto;
     };
 
     const guardarJson = (clave, valor) => {
-        if (bs) return bs.guardarDato(clave, valor);
-        try {
-            localStorage.setItem(clave, JSON.stringify(valor));
-            return true;
-        } catch {
-            return false;
-        }
+        if (bs && typeof bs.guardarDato === "function") return bs.guardarDato(clave, valor);
+        almacenLocalMemoria.set(clave, valor);
+        return true;
     };
+
+    function obtenerInstanciaSeguridad() {
+        return window.seguridadCentral || window.SeguridadCentral || null;
+    }
+
+    function obtenerSesionActiva() {
+        if (bs && typeof bs.obtenerSesion === "function") {
+            const s = bs.obtenerSesion();
+            if (s) return s;
+        }
+        const seg = obtenerInstanciaSeguridad();
+        if (seg) {
+            if (typeof seg.obtenerSesion === "function") {
+                const s = seg.obtenerSesion();
+                if (s) return s;
+            }
+            if (seg.sesionActual) return seg.sesionActual;
+            if (seg.sesion) return seg.sesion;
+        }
+        if (window.GestorPermisos && typeof window.GestorPermisos.obtenerSesion === "function") {
+            const s = window.GestorPermisos.obtenerSesion();
+            if (s) return s;
+        }
+        return window.__SESION_ACTIVA__ || null;
+    }
+
+    function obtenerTokenSesion() {
+        if (bs && typeof bs.obtenerTokenSesion === "function") {
+            const t = bs.obtenerTokenSesion();
+            if (t) return t;
+        }
+        const seg = obtenerInstanciaSeguridad();
+        const sesion = obtenerSesionActiva();
+        const token = (seg && typeof seg.obtenerToken === "function" ? seg.obtenerToken() : "")
+            || sesion?.token
+            || sesion?.accessToken
+            || seg?.token
+            || "";
+        return token ? String(token).trim() : "";
+    }
 
     function obtenerBaseUrl() {
         if (bs && typeof bs.obtenerUrlBackend === "function") {
             const u = bs.obtenerUrlBackend();
             if (u) return String(u).replace(/\/+$/, "");
         }
-        if (typeof window.obtenerUrlBaseBackend === "function") {
+        if (typeof window.obtenerUrlBaseBackend === "function" && window.obtenerUrlBaseBackend !== obtenerBaseUrl) {
             const u = window.obtenerUrlBaseBackend();
             if (u) return String(u).replace(/\/+$/, "");
         }
         if (window.BACKEND_URL) {
             return String(window.BACKEND_URL).replace(/\/+$/, "");
         }
-        try {
-            const guardada = localStorage.getItem("url_backend") || localStorage.getItem("backend_url");
-            if (guardada) return String(guardada).replace(/\/+$/, "");
-        } catch {}
-        return String(window.location.origin || "").replace(/\/+$/, "");
+        if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+            return "http://localhost:3000";
+        }
+        return "https://gesti-n-documento.onrender.com";
     }
 
     async function pedirApi(ruta, opciones = {}, timeoutMs = FETCH_TIMEOUT_MS) {
@@ -53,11 +85,17 @@ document.addEventListener("DOMContentLoaded", () => {
         const url = ruta.startsWith("http") ? ruta : `${base}${ruta.startsWith("/") ? "" : "/"}${ruta}`;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const headers = { "Content-Type": "application/json", ...(opciones.headers || {}) };
+        const token = obtenerTokenSesion();
+        if (token && !headers.Authorization) {
+            headers.Authorization = `Bearer ${token}`;
+        }
         try {
             const resp = await fetch(url, {
                 ...opciones,
+                credentials: opciones.credentials || "include",
                 signal: controller.signal,
-                headers: { "Content-Type": "application/json", ...(opciones.headers || {}) }
+                headers
             });
             const data = await resp.json().catch(() => ({}));
             return { ok: resp.ok, status: resp.status, data };
@@ -109,64 +147,77 @@ document.addEventListener("DOMContentLoaded", () => {
         return { ym: "", dia: NaN };
     }
 
-    const sesion = bs ? bs.obtenerSesion() : leerJson("sesion_usuario", null);
-    const rol = String(sesion?.rol || "usuario").toLowerCase();
-    const esAdmin = bs ? bs.esAdmin() : rol === "administrador";
-    const nombreMostrar = sesion?.user || sesion?.usuario || "Usuario";
-    const claveUsuario = String(nombreMostrar).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_") || "invitado";
+    let sesion = null;
+    let rol = "";
+    let esAdmin = false;
+    let nombreMostrar = "";
+    let claveUsuario = "sesion_actual";
+    let claveCacheTiempos = "gd_tiempos_sesion_actual";
 
-    const ultimoUsuarioTiempos = sessionStorage.getItem("ultimo_usuario_tiempos");
-    if (ultimoUsuarioTiempos && ultimoUsuarioTiempos !== claveUsuario) {
-        try { sessionStorage.removeItem(`gd_tiempos_${ultimoUsuarioTiempos}`); } catch {}
+    function aplicarEstadoSesionTiempos() {
+        sesion = obtenerSesionActiva();
+        const rolRaw = String(sesion?.rol || sesion?.role || "").trim().toLowerCase();
+        rol = ["administrador", "usuario", "lector"].includes(rolRaw) ? rolRaw : "";
+        esAdmin = rol === "administrador";
+        nombreMostrar = String(sesion?.user || sesion?.usuario || sesion?.nombre || "").trim();
+        claveUsuario = nombreMostrar
+            ? nombreMostrar.toLowerCase().replace(/[^a-z0-9_-]/g, "_")
+            : "sesion_actual";
+        claveCacheTiempos = `gd_tiempos_${claveUsuario}`;
+
+        const headerUsuarioEl = document.getElementById("headerUsuarioTexto");
+        const headerRolEl = document.getElementById("headerRolBadge");
+        const headerAvatarEl = document.getElementById("headerInicialAvatar");
+        if (headerUsuarioEl) headerUsuarioEl.textContent = nombreMostrar;
+        if (headerRolEl) headerRolEl.textContent = rol;
+        if (headerAvatarEl) headerAvatarEl.textContent = nombreMostrar ? nombreMostrar.charAt(0).toUpperCase() : "";
+
+        const aviso = document.getElementById("avisoRolTiempos");
+        const btnHist = document.getElementById("btnHistorialTiempos");
+        const btnBorrarTabla = document.getElementById("btnBorrarTablaTiempos");
+
+        btnHist?.classList.toggle("hidden", !esAdmin);
+        btnBorrarTabla?.classList.toggle("hidden", !esAdmin);
+
+        if (aviso) {
+            if (esAdmin) {
+                aviso.textContent = "Modo Administrador: vinculado a Reportes del día.";
+                aviso.className = "text-amber-700 font-medium";
+            } else if (rol === "usuario") {
+                aviso.textContent = "Modo Usuario: vinculado a Reportes del día y exportación a Excel.";
+                aviso.className = "text-indigo-700 font-medium";
+            } else if (rol === "lector") {
+                aviso.textContent = "Modo Lector: solo consulta y exportación.";
+                aviso.className = "text-slate-600 font-medium";
+            } else {
+                aviso.textContent = "";
+                aviso.className = "";
+            }
+        }
     }
-    sessionStorage.setItem("ultimo_usuario_tiempos", claveUsuario);
 
-    const claveCacheTiempos = `gd_tiempos_${claveUsuario}`;
+    const segInstancia = obtenerInstanciaSeguridad();
+    if (segInstancia && typeof segInstancia.esperarSesion === "function") {
+        await segInstancia.esperarSesion();
+    }
+    aplicarEstadoSesionTiempos();
 
     function leerCacheTiempos() {
-        try {
-            const raw = sessionStorage.getItem(claveCacheTiempos);
-            if (!raw) return null;
-            const parsed = JSON.parse(raw);
-            if (!parsed || Date.now() - parsed.ts > CACHE_TTL_MS) {
-                sessionStorage.removeItem(claveCacheTiempos);
-                return null;
-            }
-            return parsed;
-        } catch {
+        const entrada = cacheTiemposMemoria.get(claveCacheTiempos);
+        if (!entrada || Date.now() - entrada.ts > CACHE_TTL_MS) {
+            cacheTiemposMemoria.delete(claveCacheTiempos);
             return null;
         }
+        return entrada;
     }
 
     function guardarCacheTiempos(registros, totalDocs) {
-        try {
-            sessionStorage.setItem(claveCacheTiempos, JSON.stringify({ ts: Date.now(), registros, totalDocs }));
-        } catch {}
+        cacheTiemposMemoria.set(claveCacheTiempos, { ts: Date.now(), registros, totalDocs });
     }
 
     const invalidarCacheTiempos = () => {
-        try { sessionStorage.removeItem(claveCacheTiempos); } catch {}
+        cacheTiemposMemoria.clear();
     };
-
-    const headerUsuarioEl = document.getElementById("headerUsuarioTexto");
-    const headerRolEl = document.getElementById("headerRolBadge");
-    const headerAvatarEl = document.getElementById("headerInicialAvatar");
-    if (headerUsuarioEl) headerUsuarioEl.textContent = nombreMostrar;
-    if (headerRolEl) headerRolEl.textContent = rol;
-    if (headerAvatarEl) headerAvatarEl.textContent = nombreMostrar.charAt(0).toUpperCase() || "U";
-
-    const aviso = document.getElementById("avisoRolTiempos");
-    if (esAdmin) {
-        if (aviso) {
-            aviso.textContent = "Modo Administrador: vinculado a Reportes del día.";
-            aviso.className = "text-amber-700 font-medium";
-        }
-        document.getElementById("btnHistorialTiempos")?.classList.remove("hidden");
-        document.getElementById("btnBorrarTablaTiempos")?.classList.remove("hidden");
-    } else if (aviso) {
-        aviso.textContent = "Modo Usuario: vinculado a Reportes del día y exportación a Excel.";
-        aviso.className = "text-indigo-700 font-medium";
-    }
 
     function guardarHistorialTiempo(tipo, detalle, datos) {
         const hist = leerJson(CLAVE_HISTORIAL_TIEMPOS, []);
@@ -309,8 +360,10 @@ document.addEventListener("DOMContentLoaded", () => {
         estadoMysql.className = clase;
     }
 
-    function cargarDesdeRespaldoLocal() {
-        const clientesLocal = leerJson(CLAVE_REPORTES_LOCAL, []);
+    function cargarDesdeRespaldoMemoria() {
+        const clientesLocal = Array.isArray(window.__CONTRATOS_INDEXADOS__)
+            ? window.__CONTRATOS_INDEXADOS__
+            : leerJson(CLAVE_REPORTES_LOCAL, []);
         const tiemposLocal = leerJson(CLAVE_RESPALDO_TIEMPOS, []);
         const listaClientes = Array.isArray(clientesLocal) ? clientesLocal : [];
         const listaTiempos = Array.isArray(tiemposLocal) ? tiemposLocal : [];
@@ -321,7 +374,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (registrosTiemposMysql.length > 0) {
             ponerEstadoMysql(
-                `Modo local (${registrosTiemposMysql.length} días | ${totalDocumentosReportes} docs)`,
+                `Modo memoria (${registrosTiemposMysql.length} días | ${totalDocumentosReportes} docs)`,
                 "text-[11px] text-amber-700 font-medium"
             );
         } else {
@@ -362,7 +415,7 @@ document.addEventListener("DOMContentLoaded", () => {
             ]);
 
             if (!respTiempos.ok || !respClientes.ok) {
-                cargarDesdeRespaldoLocal();
+                cargarDesdeRespaldoMemoria();
                 renderTablaTiempos();
                 return;
             }
@@ -385,7 +438,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             guardarCacheTiempos(registrosTiemposMysql, totalDocumentosReportes);
         } catch {
-            cargarDesdeRespaldoLocal();
+            cargarDesdeRespaldoMemoria();
         } finally {
             cargandoActualmente = false;
         }
@@ -398,13 +451,15 @@ document.addEventListener("DOMContentLoaded", () => {
         cargarTiemposDesdeMysql({ forzarRed: true });
     }
 
-    window.addEventListener("storage", (e) => {
-        if (!e.key || e.key === CLAVE_REPORTES_LOCAL || e.key === CLAVE_RESPALDO_TIEMPOS || e.key.includes("reporte") || e.key.includes("contrato")) {
-            sincronizarAlCambiarReportes();
-        }
-    });
-
     window.addEventListener("reportes_actualizados", sincronizarAlCambiarReportes);
+    window.addEventListener("seguridad:sesion-actualizada", () => {
+        aplicarEstadoSesionTiempos();
+        sincronizarAlCambiarReportes();
+    });
+    window.addEventListener("seguridad:listo", () => {
+        aplicarEstadoSesionTiempos();
+        cargarTiemposDesdeMysql({ forzarRed: false });
+    });
     window.addEventListener("focus", () => cargarTiemposDesdeMysql({ forzarRed: true }));
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") cargarTiemposDesdeMysql({ forzarRed: true });

@@ -11,6 +11,37 @@ window.CLAVE_SI_POR_FILA = window.CLAVE_SI_POR_FILA || "si_por_fila";
 const CLAVE_SI_POR_FILA_LOCAL = window.CLAVE_SI_POR_FILA;
 const SELECTOR_CAMPOS_FORM = "#formIndexacion input, #formIndexacion textarea, input[id*='fecha'], input[id*='nro'], input[id*='nombre'], input[id*='observaciones'], input[id*='codigo'], input[id*='area']";
 const st = window.IndexamientoStorage;
+const almacenIndexamientoMemoria = new Map();
+
+function leerMemoriaIdx(clave, defecto = null) {
+    return almacenIndexamientoMemoria.has(clave) ? almacenIndexamientoMemoria.get(clave) : defecto;
+}
+
+function guardarMemoriaIdx(clave, valor) {
+    almacenIndexamientoMemoria.set(clave, valor);
+    return true;
+}
+
+function borrarMemoriaIdx(clave) {
+    return almacenIndexamientoMemoria.delete(clave);
+}
+
+function obtenerSesionActivaIdx() {
+    const seg = window.SeguridadCentral || window.seguridadCentral || null;
+    if (seg) {
+        if (typeof seg.obtenerSesion === "function") {
+            const s = seg.obtenerSesion();
+            if (s) return s;
+        }
+        if (seg.sesionActual) return seg.sesionActual;
+        if (seg.sesion) return seg.sesion;
+    }
+    if (window.GestorPermisos && typeof window.GestorPermisos.obtenerSesion === "function") {
+        const s = window.GestorPermisos.obtenerSesion();
+        if (s) return s;
+    }
+    return window.__SESION_ACTIVA__ || null;
+}
 
 function normalizarClaveActorSi(actorRaw) {
     const limpio = String(actorRaw || "").trim();
@@ -34,13 +65,9 @@ function leerContadorSiPorClave(claveUsuario) {
         const val = Number(window.obtenerContadorSiCuarto(claveUsuario));
         return Number.isFinite(val) ? Math.max(0, val) : 0;
     }
-    try {
-        const raw = localStorage.getItem(`contador_si_cuarto_${claveUsuario}`);
-        const num = parseInt(raw ?? "0", 10);
-        return Number.isFinite(num) ? Math.max(0, num) : 0;
-    } catch (_) {
-        return 0;
-    }
+    const raw = leerMemoriaIdx(`contador_si_cuarto_${claveUsuario}`, 0);
+    const num = parseInt(raw ?? "0", 10);
+    return Number.isFinite(num) ? Math.max(0, num) : 0;
 }
 
 function guardarContadorSiPorClave(claveUsuario, nuevoValor) {
@@ -50,9 +77,7 @@ function guardarContadorSiPorClave(claveUsuario, nuevoValor) {
         window.guardarContadorSiCuarto(claveUsuario, seguro);
         return;
     }
-    try {
-        localStorage.setItem(`contador_si_cuarto_${claveUsuario}`, String(seguro));
-    } catch (_) {}
+    guardarMemoriaIdx(`contador_si_cuarto_${claveUsuario}`, seguro);
 }
 
 function leerMapaSiFilasLocal() {
@@ -60,12 +85,8 @@ function leerMapaSiFilasLocal() {
         const mapa = window.leerMapaSiPorFila();
         return mapa && typeof mapa === "object" ? mapa : {};
     }
-    try {
-        const parsed = JSON.parse(localStorage.getItem(CLAVE_SI_POR_FILA_LOCAL) || "{}");
-        return parsed && typeof parsed === "object" ? parsed : {};
-    } catch (_) {
-        return {};
-    }
+    const parsed = leerMemoriaIdx(CLAVE_SI_POR_FILA_LOCAL, {});
+    return parsed && typeof parsed === "object" ? parsed : {};
 }
 
 function guardarMapaSiFilasLocal(mapa) {
@@ -73,9 +94,7 @@ function guardarMapaSiFilasLocal(mapa) {
         window.guardarMapaSiPorFila(mapa);
         return;
     }
-    try {
-        localStorage.setItem(CLAVE_SI_POR_FILA_LOCAL, JSON.stringify(mapa || {}));
-    } catch (_) {}
+    guardarMemoriaIdx(CLAVE_SI_POR_FILA_LOCAL, mapa && typeof mapa === "object" ? mapa : {});
 }
 
 function aplicarRestaSiSoloAlDueno({ idFila = "", autorIndexador = "", cantidad = 1 }) {
@@ -180,20 +199,15 @@ function inicializarAvatarInteractivo() {
     if (!avatarEl) return;
 
     const usuarioTextoEl = document.getElementById("headerUsuarioTexto");
-    let sesion = null;
-    try {
-        sesion = JSON.parse(localStorage.getItem("sesion_usuario"));
-    } catch {
-        sesion = null;
-    }
+    const sesion = obtenerSesionActivaIdx();
 
     const nombreUsuario =
-        (sesion && (sesion.user || sesion.usuario)) ||
-        (usuarioTextoEl && usuarioTextoEl.textContent && usuarioTextoEl.textContent.trim() !== "Usuario"
+        (sesion && (sesion.user || sesion.usuario || sesion.nombre)) ||
+        (usuarioTextoEl && usuarioTextoEl.textContent && usuarioTextoEl.textContent.trim()
             ? usuarioTextoEl.textContent.trim()
-            : "Usuario");
+            : "");
 
-    const inicial = (String(nombreUsuario).trim().charAt(0) || "U").toUpperCase();
+    const inicial = nombreUsuario ? String(nombreUsuario).trim().charAt(0).toUpperCase() : "";
     const urlLogo = "https://tse2.mm.bing.net/th/id/OIP.IWp2V_gPBVBZ0mD1gQvPfgAAAA?r=0&rs=1&pid=ImgDetMain&o=7&rm=3";
     let mostrarLogo = false;
 
@@ -231,7 +245,9 @@ function inicializarAvatarInteractivo() {
             letra.style.margin = "0 auto";
             letra.style.flexShrink = "0";
             avatarEl.appendChild(letra);
-            avatarEl.title = `Inicial de ${nombreUsuario} (rotación automática cada 5 s)`;
+            avatarEl.title = nombreUsuario
+                ? `Inicial de ${nombreUsuario} (rotación automática cada 5 s)`
+                : "Rotación automática cada 5 s";
         }
     }
 
@@ -297,7 +313,7 @@ async function prepararPdfParaViaje(doc, usuarioClave) {
     if (urlOrigen.startsWith("data:application/pdf")) return urlOrigen;
 
     try {
-        const resp = await fetch(urlOrigen);
+        const resp = await fetch(urlOrigen, { credentials: "include" });
         const blob = await resp.blob();
         if (!blob || blob.size === 0) {
             return urlOrigen.startsWith("blob:") ? "" : urlOrigen;
@@ -315,25 +331,25 @@ async function prepararPdfParaViaje(doc, usuarioClave) {
 
 function guardarRespaldoPdfEnDetalle(clavesNombre, pdfPayload, metaRegistro = {}) {
     if (!pdfPayload) return;
-    try {
-        const mapa = JSON.parse(localStorage.getItem(CLAVE_RESPALDO_PDF_REPORTES) || "{}") || {};
-        const listaClaves = Array.isArray(clavesNombre) ? clavesNombre : [clavesNombre];
-        for (const claveRaw of listaClaves) {
-            const clave = String(claveRaw || "").trim().toLowerCase();
-            if (!clave) continue;
-            mapa[clave] = {
-                idUnicoFila: metaRegistro.idUnicoFila || "",
-                pdfUrl: pdfPayload,
-                pdfDataUrl: pdfPayload,
-                archivo: metaRegistro.archivo || claveRaw,
-                documentoOrigen: metaRegistro.documentoOrigen || "",
-                horaRegistro: metaRegistro.horaRegistro || "",
-                usuarioIndexo: metaRegistro.usuarioIndexo || "",
-                actualizadoEn: Date.now()
-            };
-        }
-        localStorage.setItem(CLAVE_RESPALDO_PDF_REPORTES, JSON.stringify(mapa));
-    } catch (_) {}
+    const prev = leerMemoriaIdx(CLAVE_RESPALDO_PDF_REPORTES, {});
+    const mapa = prev && typeof prev === "object" ? { ...prev } : {};
+    const listaClaves = Array.isArray(clavesNombre) ? clavesNombre : [clavesNombre];
+    for (const claveRaw of listaClaves) {
+        const clave = String(claveRaw || "").trim().toLowerCase();
+        if (!clave) continue;
+        mapa[clave] = {
+            idUnicoFila: metaRegistro.idUnicoFila || "",
+            pdfUrl: pdfPayload,
+            pdfDataUrl: pdfPayload,
+            archivo: metaRegistro.archivo || claveRaw,
+            documentoOrigen: metaRegistro.documentoOrigen || "",
+            horaRegistro: metaRegistro.horaRegistro || "",
+            usuarioIndexo: metaRegistro.usuarioIndexo || "",
+            actualizadoEn: Date.now()
+        };
+    }
+    guardarMemoriaIdx(CLAVE_RESPALDO_PDF_REPORTES, mapa);
+    window.__RESPALDO_PDF_REPORTES__ = mapa;
 }
 
 function configurarControlesColaDocumentos() {
@@ -391,11 +407,13 @@ function borrarTodaLaColaDocumentos() {
     window.listaDeArchivos = listaDeArchivos;
     indiceDocumentoActivo = 0;
 
-    const usuarioClaveActual = st.obtenerClaveUsuarioActual();
-    st.guardarListaArchivosSegura([], usuarioClaveActual);
-    try {
-        sessionStorage.removeItem(st.claveDocActivoUsuario(usuarioClaveActual));
-    } catch (_) {}
+    const usuarioClaveActual = obtenerClaveUsuarioSiActual();
+    if (st && typeof st.guardarListaArchivosSegura === "function") {
+        st.guardarListaArchivosSegura([], usuarioClaveActual);
+    }
+    if (st && typeof st.claveDocActivoUsuario === "function") {
+        borrarMemoriaIdx(st.claveDocActivoUsuario(usuarioClaveActual));
+    }
 
     actualizarListaDocumentos();
     limpiarVisorCuartoVacio();
@@ -415,14 +433,16 @@ async function eliminarDocumentoDeCola(indice) {
     }
 
     window.listaDeArchivos = listaDeArchivos;
-    const usuarioClaveActual = st.obtenerClaveUsuarioActual();
-    st.guardarListaArchivosSegura(listaDeArchivos, usuarioClaveActual);
+    const usuarioClaveActual = obtenerClaveUsuarioSiActual();
+    if (st && typeof st.guardarListaArchivosSegura === "function") {
+        st.guardarListaArchivosSegura(listaDeArchivos, usuarioClaveActual);
+    }
 
     if (listaDeArchivos.length === 0) {
         indiceDocumentoActivo = 0;
-        try {
-            sessionStorage.removeItem(st.claveDocActivoUsuario(usuarioClaveActual));
-        } catch (_) {}
+        if (st && typeof st.claveDocActivoUsuario === "function") {
+            borrarMemoriaIdx(st.claveDocActivoUsuario(usuarioClaveActual));
+        }
         actualizarListaDocumentos();
         limpiarVisorCuartoVacio();
         return;
@@ -435,7 +455,9 @@ async function eliminarDocumentoDeCola(indice) {
     }
 
     const docSiguiente = listaDeArchivos[indiceDocumentoActivo] || listaDeArchivos[0];
-    st.guardarDocumentoActivoEnCuarto(docSiguiente.nombre, usuarioClaveActual);
+    if (st && typeof st.guardarDocumentoActivoEnCuarto === "function") {
+        st.guardarDocumentoActivoEnCuarto(docSiguiente.nombre, usuarioClaveActual);
+    }
     actualizarListaDocumentos();
 
     if (eraActivo || !document.getElementById("nombreDocumentoVisor")?.innerText) {
@@ -443,24 +465,25 @@ async function eliminarDocumentoDeCola(indice) {
     }
 }
 
-async function cargarCuartoDeUsuario(usuarioClave = st.obtenerClaveUsuarioActual()) {
+async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual()) {
     inicializarAvatarInteractivo();
     configurarControlesColaDocumentos();
     if (typeof window.procesarEventosBorradoReportes === "function") {
         window.procesarEventosBorradoReportes();
     }
 
-    const archivosGuardados = localStorage.getItem(st.claveSesionArchivos(usuarioClave));
-    try {
-        listaDeArchivos = archivosGuardados ? JSON.parse(archivosGuardados) : [];
-    } catch (_) {
-        listaDeArchivos = [];
-    }
+    const claveArchivos = st && typeof st.claveSesionArchivos === "function"
+        ? st.claveSesionArchivos(usuarioClave)
+        : `archivos_${usuarioClave}`;
+    const archivosGuardados = leerMemoriaIdx(claveArchivos, []);
+    listaDeArchivos = Array.isArray(archivosGuardados) ? [...archivosGuardados] : [];
 
     for (let i = 0; i < listaDeArchivos.length; i++) {
         const doc = listaDeArchivos[i];
         if (!doc.url || doc.url.startsWith("blob:")) {
-            const urlDb = await st.obtenerUrlPdfCuartoUsuario(doc.nombre, usuarioClave);
+            const urlDb = st && typeof st.obtenerUrlPdfCuartoUsuario === "function"
+                ? await st.obtenerUrlPdfCuartoUsuario(doc.nombre, usuarioClave)
+                : "";
             if (urlDb) {
                 listaDeArchivos[i] = { ...doc, url: urlDb };
             }
@@ -471,7 +494,10 @@ async function cargarCuartoDeUsuario(usuarioClave = st.obtenerClaveUsuarioActual
 
     document.querySelectorAll(SELECTOR_CAMPOS_FORM).forEach(input => {
         if (!input.id || input.id === "fechaProceso") return;
-        input.value = localStorage.getItem(st.claveBorradorInput(input.id, usuarioClave)) || "";
+        const claveBorrador = st && typeof st.claveBorradorInput === "function"
+            ? st.claveBorradorInput(input.id, usuarioClave)
+            : `borrador_${usuarioClave}_${input.id}`;
+        input.value = leerMemoriaIdx(claveBorrador, "") || "";
     });
 
     ponerFechaActualHoy(true);
@@ -480,7 +506,10 @@ async function cargarCuartoDeUsuario(usuarioClave = st.obtenerClaveUsuarioActual
     }
 
     if (listaDeArchivos.length > 0) {
-        const docActivoNombre = sessionStorage.getItem(st.claveDocActivoUsuario(usuarioClave));
+        const claveDocActivo = st && typeof st.claveDocActivoUsuario === "function"
+            ? st.claveDocActivoUsuario(usuarioClave)
+            : `doc_activo_${usuarioClave}`;
+        const docActivoNombre = leerMemoriaIdx(claveDocActivo, "");
         const idxEncontrado = listaDeArchivos.findIndex(d => d.nombre === docActivoNombre);
         indiceDocumentoActivo = idxEncontrado !== -1 ? idxEncontrado : 0;
         const objetivo = listaDeArchivos[indiceDocumentoActivo];
@@ -521,7 +550,7 @@ function limpiarVisorCuartoVacio() {
 
 async function agregarArchivosALaCola(items, mapearItem) {
     const token = siguienteTokenCarga();
-    const usuarioActual = st.obtenerClaveUsuarioActual();
+    const usuarioActual = obtenerClaveUsuarioSiActual();
     let ultimoDocCargado = null;
     const TAMANO_LOTE = 2;
     const totalItems = Array.isArray(items) ? items.length : 0;
@@ -562,7 +591,9 @@ async function agregarArchivosALaCola(items, mapearItem) {
                 if (!nuevoDoc) continue;
                 listaDeArchivos.push(nuevoDoc);
                 indiceDocumentoActivo = listaDeArchivos.length - 1;
-                st.guardarDocumentoActivoEnCuarto(nuevoDoc.nombre, usuarioActual);
+                if (st && typeof st.guardarDocumentoActivoEnCuarto === "function") {
+                    st.guardarDocumentoActivoEnCuarto(nuevoDoc.nombre, usuarioActual);
+                }
                 ultimoDocCargado = nuevoDoc;
             }
             await pausaBreve(90);
@@ -582,7 +613,9 @@ async function agregarArchivosALaCola(items, mapearItem) {
         }
 
         window.listaDeArchivos = listaDeArchivos;
-        st.guardarListaArchivosSegura(listaDeArchivos, usuarioActual);
+        if (st && typeof st.guardarListaArchivosSegura === "function") {
+            st.guardarListaArchivosSegura(listaDeArchivos, usuarioActual);
+        }
         actualizarListaDocumentos();
         await pausaBreve(90);
         if (!esTokenVigente(token)) return;
@@ -612,7 +645,10 @@ window.importarDocumentosDesdeDrive = async function (documentosEntrantes) {
         );
     }
 
-    const baseUrl = obtenerUrlBaseBackend();
+    const baseUrl = typeof obtenerUrlBaseBackend === "function"
+        ? obtenerUrlBaseBackend()
+        : "https://gesti-n-documento.onrender.com";
+
     await agregarArchivosALaCola(listaEntrante, async (item, usuarioActual) => {
         if (!item) return null;
         const nombrePdf = String(item.nombre || item.name || "documento_drive.pdf").trim();
@@ -623,7 +659,9 @@ window.importarDocumentosDesdeDrive = async function (documentosEntrantes) {
             const archivoFile = new File([item.blob], nombrePdf, {
                 type: item.blob.type || "application/pdf"
             });
-            await st.guardarPdfCuartoUsuario(archivoFile, usuarioActual);
+            if (st && typeof st.guardarPdfCuartoUsuario === "function") {
+                await st.guardarPdfCuartoUsuario(archivoFile, usuarioActual);
+            }
             urlDoc = URL.createObjectURL(item.blob);
         } else if (!urlDoc && driveId) {
             urlDoc = `${baseUrl}/api/drive/archivo/${encodeURIComponent(driveId)}`;
@@ -645,11 +683,11 @@ window.addEventListener("drive:documentos-importados", (e) => {
 });
 
 document.addEventListener("DOMContentLoaded", async () => {
-    localStorage.removeItem("contadorGlobalSi");
+    borrarMemoriaIdx("contadorGlobalSi");
     inicializarAvatarInteractivo();
     configurarControlesColaDocumentos();
 
-    const usuarioInicial = st.obtenerClaveUsuarioActual();
+    const usuarioInicial = obtenerClaveUsuarioSiActual();
     if (typeof window.procesarEventosBorradoReportes === "function") {
         window.procesarEventosBorradoReportes();
     }
@@ -661,21 +699,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     window.addEventListener("online", () => procesarColaEnviosPendientes());
     setInterval(() => procesarColaEnviosPendientes(), 8000);
-
-    window.addEventListener("storage", (e) => {
-        if (
-            e.key === "eventos_borrado_reportes" ||
-            e.key === CLAVE_SI_POR_FILA_LOCAL ||
-            e.key === "lote_reportes_pendientes"
-        ) {
-            if (typeof window.procesarEventosBorradoReportes === "function") {
-                window.procesarEventosBorradoReportes();
-            }
-            if (typeof window.renderizarContadorSiCuarto === "function") {
-                window.renderizarContadorSiCuarto(st.obtenerClaveUsuarioActual());
-            }
-        }
-    });
 
     window.addEventListener("reportes:fila-eliminada", (e) => {
         const detalle = e && e.detail ? e.detail : {};
@@ -697,14 +720,20 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
     });
 
+    window.addEventListener("seguridad:sesion-actualizada", async () => {
+        inicializarAvatarInteractivo();
+        const actual = obtenerClaveUsuarioSiActual();
+        await cargarCuartoDeUsuario(actual);
+    });
+
     document.querySelectorAll(SELECTOR_CAMPOS_FORM).forEach(input => {
         if (!input.id || input.id === "fechaProceso") return;
         input.addEventListener("input", () => {
-            try {
-                localStorage.setItem(st.claveBorradorInput(input.id, st.obtenerClaveUsuarioActual()), input.value);
-            } catch (e) {
-                console.warn("No se pudo guardar borrador:", e);
-            }
+            const usuarioActual = obtenerClaveUsuarioSiActual();
+            const claveBorrador = st && typeof st.claveBorradorInput === "function"
+                ? st.claveBorradorInput(input.id, usuarioActual)
+                : `borrador_${usuarioActual}_${input.id}`;
+            guardarMemoriaIdx(claveBorrador, input.value);
         });
     });
 
@@ -744,15 +773,21 @@ document.addEventListener("DOMContentLoaded", async () => {
             const idUnicoFila = generarIdUnicoFila();
             const nombreArchivoGenerado = `${nroContrato}_${nombreCliente}.pdf`;
             ultimoNombreArchivo = nombreArchivoGenerado;
-            const usuarioQueIndexo = st.obtenerUsuarioIndexadorActual();
-            const usuarioClaveActual = st.obtenerClaveUsuarioActual();
+            const usuarioQueIndexo = st && typeof st.obtenerUsuarioIndexadorActual === "function"
+                ? st.obtenerUsuarioIndexadorActual()
+                : "";
+            const usuarioClaveActual = obtenerClaveUsuarioSiActual();
 
             const ahora = new Date();
             const horaActualStr = `${String(ahora.getHours()).padStart(2, '0')}:${String(ahora.getMinutes()).padStart(2, '0')}`;
             const fechaActualStr = obtenerFechaFormateada("latam", ahora);
-            const corteEtiqueta = st.obtenerCorteActualEtiqueta();
+            const corteEtiqueta = st && typeof st.obtenerCorteActualEtiqueta === "function"
+                ? st.obtenerCorteActualEtiqueta()
+                : "";
 
-            await st.guardarPdfLoteReporte(nombreArchivoGenerado, docActual, usuarioClaveActual);
+            if (st && typeof st.guardarPdfLoteReporte === "function") {
+                await st.guardarPdfLoteReporte(nombreArchivoGenerado, docActual, usuarioClaveActual);
+            }
             const pdfViajero = await prepararPdfParaViaje(docActual, usuarioClaveActual);
 
             const datosContrato = {
@@ -786,23 +821,23 @@ document.addEventListener("DOMContentLoaded", async () => {
                 pdfViajero,
                 datosContrato
             );
-            st.acumularDocumentoEnLoteReporte(datosContrato, nombreArchivoGenerado, corteEtiqueta);
+            if (st && typeof st.acumularDocumentoEnLoteReporte === "function") {
+                st.acumularDocumentoEnLoteReporte(datosContrato, nombreArchivoGenerado, corteEtiqueta);
+            }
 
             const envioClienteOk = await guardarMetadataEnServidor(nombreArchivoGenerado, usuarioQueIndexo, idUnicoFila);
             if (typeof window.incrementarContadorSi === "function") {
                 window.incrementarContadorSi(usuarioClaveActual);
             }
 
-            let registrosGuardados = JSON.parse(localStorage.getItem("contratos_indexados")) || [];
+            const contratosPrev = leerMemoriaIdx("contratos_indexados", []);
+            const registrosGuardados = Array.isArray(contratosPrev) ? [...contratosPrev] : [];
             registrosGuardados.push(datosContrato);
-            try {
-                localStorage.setItem("contratos_indexados", JSON.stringify(registrosGuardados));
-            } catch (_) {
-                registrosGuardados[registrosGuardados.length - 1] = { ...datosContrato, pdfUrl: "", pdfDataUrl: "" };
-                try { localStorage.setItem("contratos_indexados", JSON.stringify(registrosGuardados)); } catch (_) {}
-            }
+            guardarMemoriaIdx("contratos_indexados", registrosGuardados);
+            window.__CONTRATOS_INDEXADOS__ = registrosGuardados;
 
-            let controlTiempos = JSON.parse(localStorage.getItem("control_tiempos")) || [];
+            const tiemposPrev = leerMemoriaIdx("control_tiempos", []);
+            const controlTiempos = Array.isArray(tiemposPrev) ? [...tiemposPrev] : [];
             let registroHoy = controlTiempos.find(c => c.fechaTurno && c.fechaTurno.includes(fechaActualStr) && c.corte === corteEtiqueta);
 
             if (registroHoy) {
@@ -818,28 +853,30 @@ document.addEventListener("DOMContentLoaded", async () => {
                 };
                 controlTiempos.push(registroHoy);
             }
-            try {
-                localStorage.setItem("control_tiempos", JSON.stringify(controlTiempos));
-            } catch (err) {
-                console.warn("No se pudo guardar control_tiempos en localStorage:", err);
-            }
+            guardarMemoriaIdx("control_tiempos", controlTiempos);
             await guardarControlTiemposEnServidor(fechaActualStr, registroHoy);
 
             const [eliminado] = listaDeArchivos.splice(idxActivo, 1);
             if (eliminado && eliminado.url) revocarUrlSiEsBlob(eliminado.url);
             window.listaDeArchivos = listaDeArchivos;
-            st.guardarListaArchivosSegura(listaDeArchivos, usuarioClaveActual);
+            if (st && typeof st.guardarListaArchivosSegura === "function") {
+                st.guardarListaArchivosSegura(listaDeArchivos, usuarioClaveActual);
+            }
             limpiarBorradorFormulario(usuarioClaveActual);
 
             if (listaDeArchivos.length > 0) {
                 if (indiceDocumentoActivo >= listaDeArchivos.length) indiceDocumentoActivo = 0;
                 const siguienteDoc = listaDeArchivos[indiceDocumentoActivo];
-                st.guardarDocumentoActivoEnCuarto(siguienteDoc.nombre, usuarioClaveActual);
+                if (st && typeof st.guardarDocumentoActivoEnCuarto === "function") {
+                    st.guardarDocumentoActivoEnCuarto(siguienteDoc.nombre, usuarioClaveActual);
+                }
                 actualizarListaDocumentos();
                 await mostrarEnVisor(siguienteDoc);
             } else {
                 indiceDocumentoActivo = 0;
-                try { sessionStorage.removeItem(st.claveDocActivoUsuario(usuarioClaveActual)); } catch (_) {}
+                if (st && typeof st.claveDocActivoUsuario === "function") {
+                    borrarMemoriaIdx(st.claveDocActivoUsuario(usuarioClaveActual));
+                }
                 actualizarListaDocumentos();
                 limpiarVisorCuartoVacio();
             }
@@ -864,7 +901,9 @@ document.addEventListener("DOMContentLoaded", async () => {
             }
 
             await agregarArchivosALaCola(archivos, async (archivo, usuarioActual) => {
-                await st.guardarPdfCuartoUsuario(archivo, usuarioActual);
+                if (st && typeof st.guardarPdfCuartoUsuario === "function") {
+                    await st.guardarPdfCuartoUsuario(archivo, usuarioActual);
+                }
                 return { nombre: archivo.name, url: URL.createObjectURL(archivo) };
             });
 
@@ -893,7 +932,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     let ultimoUsuarioDetectado = usuarioInicial;
     setInterval(async () => {
-        const actual = st.obtenerClaveUsuarioActual();
+        const actual = obtenerClaveUsuarioSiActual();
         if (typeof window.procesarEventosBorradoReportes === "function") {
             window.procesarEventosBorradoReportes();
         }
@@ -909,7 +948,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     setInterval(() => ponerFechaActualHoy(false), 5000);
 
     window.addEventListener("pageshow", async () => {
-        const actual = st.obtenerClaveUsuarioActual();
+        const actual = obtenerClaveUsuarioSiActual();
         ultimoUsuarioDetectado = actual;
         await cargarCuartoDeUsuario(actual);
         await procesarColaEnviosPendientes();
@@ -958,7 +997,9 @@ function actualizarListaDocumentos() {
                 window.iniciarCargaDocumento(doc.nombre);
             }
             indiceDocumentoActivo = index;
-            st.guardarDocumentoActivoEnCuarto(doc.nombre, st.obtenerClaveUsuarioActual());
+            if (st && typeof st.guardarDocumentoActivoEnCuarto === "function") {
+                st.guardarDocumentoActivoEnCuarto(doc.nombre, obtenerClaveUsuarioSiActual());
+            }
             actualizarListaDocumentos();
             await mostrarEnVisor(doc);
         });
@@ -996,8 +1037,8 @@ async function mostrarEnVisor(doc) {
     const idxResuelto = obtenerIndiceDocumentoActivo(doc);
     if (idxResuelto !== -1) indiceDocumentoActivo = idxResuelto;
 
-    const usuarioClave = st.obtenerClaveUsuarioActual();
-    if (doc.nombre) {
+    const usuarioClave = obtenerClaveUsuarioSiActual();
+    if (doc.nombre && st && typeof st.guardarDocumentoActivoEnCuarto === "function") {
         st.guardarDocumentoActivoEnCuarto(doc.nombre, usuarioClave);
     }
     if (tituloVisor) tituloVisor.innerText = doc.nombre;
@@ -1082,7 +1123,7 @@ async function guardarMetadataEnServidor(nombreArchivoParam = "", usuarioIndexoP
     const docActivo = obtenerDocumentoActivoEnPantalla();
 
     const archivoFinal = nombreArchivoParam || ultimoNombreArchivo || nombreCalculado || docActivo?.nombre || listaDeArchivos[0]?.nombre || 'Sin nombre';
-    const usuarioFinal = String(usuarioIndexoParam || st.obtenerUsuarioIndexadorActual()).trim();
+    const usuarioFinal = String(usuarioIndexoParam || (st && typeof st.obtenerUsuarioIndexadorActual === "function" ? st.obtenerUsuarioIndexadorActual() : "") || "").trim();
     const idFila = idUnicoFilaParam || "";
 
     const data = {
@@ -1149,10 +1190,13 @@ async function guardarControlTiemposEnServidor(fechaStr, corte) {
     }
 }
 
-function limpiarBorradorFormulario(usuarioActual = st.obtenerClaveUsuarioActual()) {
+function limpiarBorradorFormulario(usuarioActual = obtenerClaveUsuarioSiActual()) {
     document.querySelectorAll(SELECTOR_CAMPOS_FORM).forEach(input => {
         if (!input.id || input.id === "fechaProceso") return;
-        localStorage.removeItem(st.claveBorradorInput(input.id, usuarioActual));
+        const claveBorrador = st && typeof st.claveBorradorInput === "function"
+            ? st.claveBorradorInput(input.id, usuarioActual)
+            : `borrador_${usuarioActual}_${input.id}`;
+        borrarMemoriaIdx(claveBorrador);
         input.value = "";
     });
     ponerFechaActualHoy(true);

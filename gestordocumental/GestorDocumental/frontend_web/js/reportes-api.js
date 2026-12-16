@@ -14,6 +14,38 @@ window.ReportesApi = (() => {
         return "http://localhost:3000";
     }
 
+    function construirOpcionesAuth(metodo, body = null) {
+        const headers = {};
+        if (body !== null) {
+            headers["Content-Type"] = "application/json; charset=UTF-8";
+        }
+
+        const seg = window.SeguridadCentral;
+        if (seg && typeof seg.obtenerToken === "function") {
+            const token = seg.obtenerToken();
+            if (token) {
+                headers["Authorization"] = `Bearer ${token}`;
+            }
+        } else if (seg && seg.token) {
+            headers["Authorization"] = `Bearer ${seg.token}`;
+        }
+
+        const opciones = {
+            method: metodo,
+            credentials: "include",
+            headers
+        };
+
+        if (metodo === "GET") {
+            opciones.cache = "no-store";
+        }
+        if (body !== null) {
+            opciones.body = JSON.stringify(body);
+        }
+
+        return opciones;
+    }
+
     function extraerIdRegistro(r) {
         if (!r || typeof r !== "object") return null;
         const candidato = r.id ?? r.ID ?? r.id_documento ?? r.idDocumento ?? r.id_cliente ?? r.idCliente ?? null;
@@ -40,10 +72,7 @@ window.ReportesApi = (() => {
 
     async function listarClientes() {
         const baseUrl = obtenerBaseUrl();
-        const resp = await fetch(`${baseUrl}/api/clientes?_ts=${Date.now()}`, {
-            method: "GET",
-            cache: "no-store"
-        });
+        const resp = await fetch(`${baseUrl}/api/clientes?_ts=${Date.now()}`, construirOpcionesAuth("GET"));
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
         return Array.isArray(data)
@@ -53,11 +82,10 @@ window.ReportesApi = (() => {
 
     async function actualizarCliente(idMysql, payload) {
         const baseUrl = obtenerBaseUrl();
-        const resp = await fetch(`${baseUrl}/api/clientes/${idMysql}`, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json; charset=UTF-8" },
-            body: JSON.stringify(payload)
-        });
+        const resp = await fetch(
+            `${baseUrl}/api/clientes/${idMysql}`,
+            construirOpcionesAuth("PUT", payload)
+        );
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || data.status === "error") {
             throw new Error(data.mensaje || `HTTP ${resp.status}`);
@@ -67,9 +95,7 @@ window.ReportesApi = (() => {
 
     async function eliminarCliente(idMysql) {
         const baseUrl = obtenerBaseUrl();
-        const resp = await fetch(`${baseUrl}/api/clientes/${idMysql}`, {
-            method: "DELETE"
-        });
+        const resp = await fetch(`${baseUrl}/api/clientes/${idMysql}`, construirOpcionesAuth("DELETE"));
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || data.status === "error") {
             throw new Error(data.mensaje || `HTTP ${resp.status}`);
@@ -79,11 +105,10 @@ window.ReportesApi = (() => {
 
     async function crearCliente(payload) {
         const baseUrl = obtenerBaseUrl();
-        const resp = await fetch(`${baseUrl}/api/clientes`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json; charset=UTF-8" },
-            body: JSON.stringify(payload)
-        });
+        const resp = await fetch(
+            `${baseUrl}/api/clientes`,
+            construirOpcionesAuth("POST", payload)
+        );
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || data.status === "error") {
             throw new Error(data.mensaje || `HTTP ${resp.status}`);

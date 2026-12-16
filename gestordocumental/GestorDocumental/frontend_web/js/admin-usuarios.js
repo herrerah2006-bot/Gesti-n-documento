@@ -10,15 +10,8 @@
 
     function obtenerUrlBackendLocal() {
         try {
-            if (typeof window.obtenerUrlBaseBackend === "function") {
+            if (typeof window.obtenerUrlBaseBackend === "function" && window.obtenerUrlBaseBackend !== obtenerUrlBackendLocal) {
                 const u = window.obtenerUrlBaseBackend();
-                if (u && String(u).trim()) return String(u).trim().replace(/\/+$/, "");
-            }
-        } catch (_) {}
-
-        try {
-            if (typeof obtenerUrlBaseBackend === "function") {
-                const u = obtenerUrlBaseBackend();
                 if (u && String(u).trim()) return String(u).trim().replace(/\/+$/, "");
             }
         } catch (_) {}
@@ -26,13 +19,6 @@
         if (typeof window.URL_BACKEND === "string" && window.URL_BACKEND.trim()) {
             return window.URL_BACKEND.trim().replace(/\/+$/, "");
         }
-
-        try {
-            const guardada = localStorage.getItem("url_backend");
-            if (guardada && guardada.trim()) {
-                return guardada.trim().replace(/\/+$/, "");
-            }
-        } catch (_) {}
 
         if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
             return "http://localhost:3000";
@@ -49,11 +35,67 @@
         window.obtenerUrlBaseBackend = obtenerUrlBackendLocal;
     }
 
+    function obtenerInstanciaSeguridad() {
+        return window.SeguridadCentral || window.seguridadCentral || null;
+    }
+
+    function obtenerSesionActivaLocal() {
+        const seg = obtenerInstanciaSeguridad();
+        if (seg) {
+            if (typeof seg.obtenerSesion === "function") {
+                const s = seg.obtenerSesion();
+                if (s) return s;
+            }
+            if (seg.sesionActual) return seg.sesionActual;
+            if (seg.sesion) return seg.sesion;
+        }
+        if (window.GestorPermisos && typeof window.GestorPermisos.obtenerSesion === "function") {
+            const s = window.GestorPermisos.obtenerSesion();
+            if (s) return s;
+        }
+        return window.__SESION_ACTIVA__ || null;
+    }
+
+    function esAdminSeguro() {
+        if (window.GestorPermisos && typeof window.GestorPermisos.esAdmin === "function") {
+            return Boolean(window.GestorPermisos.esAdmin());
+        }
+        const seg = obtenerInstanciaSeguridad();
+        if (seg && typeof seg.tieneRol === "function") {
+            return Boolean(seg.tieneRol("administrador"));
+        }
+        if (typeof esAdminActual === "function") {
+            return Boolean(esAdminActual());
+        }
+        const sesion = obtenerSesionActivaLocal();
+        return String(sesion?.rol || sesion?.role || "").trim().toLowerCase() === "administrador";
+    }
+
+    function obtenerHeadersAuth(extraHeaders = {}) {
+        const headers = { ...extraHeaders };
+        const seg = obtenerInstanciaSeguridad();
+        const sesion = obtenerSesionActivaLocal();
+        const token = (seg && typeof seg.obtenerToken === "function" ? seg.obtenerToken() : "")
+            || sesion?.token
+            || sesion?.accessToken
+            || seg?.token
+            || "";
+        if (token && !headers.Authorization) {
+            headers.Authorization = `Bearer ${String(token).trim()}`;
+        }
+        return headers;
+    }
+
     async function fetchConTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
-            return await fetch(url, { ...options, signal: controller.signal });
+            return await fetch(url, {
+                credentials: "include",
+                ...options,
+                headers: obtenerHeadersAuth(options.headers || {}),
+                signal: controller.signal
+            });
         } finally {
             clearTimeout(timer);
         }
@@ -151,7 +193,7 @@
             ? st.obtenerClaveUsuarioActual()
             : "";
         const spanSi = document.getElementById("contadorSi");
-        const esAdmin = typeof esAdminActual === "function" && esAdminActual();
+        const esAdmin = esAdminSeguro();
 
         if (typeof procesarEventosBorradoReportes === "function") {
             procesarEventosBorradoReportes();
@@ -208,7 +250,7 @@
     }
 
     window.abrirPestanaUnicaUsuariosAdmin = async function (forzarRecarga = false) {
-        if (typeof esAdminActual === "function" && !esAdminActual()) {
+        if (!esAdminSeguro()) {
             alert("⚠ Acceso denegado: solo el administrador puede gestionar usuarios.");
             return;
         }
@@ -256,7 +298,7 @@
         document.getElementById("btnCerrarPestanaUsuarios").onclick = () => modal.remove();
 
         document.getElementById("btnCrearUsuarioAdmin").onclick = async () => {
-            if (typeof esAdminActual === "function" && !esAdminActual()) {
+            if (!esAdminSeguro()) {
                 return alert("⚠ Solo el administrador puede crear usuarios.");
             }
             const usuario_cedula = (document.getElementById("nuevoUsuarioNombre")?.value || "").trim();
@@ -279,7 +321,7 @@
 
         modal.querySelectorAll("[data-save-idx]").forEach((btn) => {
             btn.onclick = async () => {
-                if (typeof esAdminActual === "function" && !esAdminActual()) {
+                if (!esAdminSeguro()) {
                     return alert("⚠ Solo el administrador puede editar usuarios.");
                 }
                 const idx = parseInt(btn.getAttribute("data-save-idx"), 10);
@@ -312,14 +354,20 @@
                     return alert(`⚠ No se pudo guardar en MySQL (${resPut.motivo}).`);
                 }
 
-                try {
-                    const sesionActual = JSON.parse(localStorage.getItem("sesion_usuario") || "null");
-                    if (sesionActual && (sesionActual.user === viejoNombre || sesionActual.usuario === viejoNombre)) {
-                        sesionActual.user = usuario_cedula;
-                        sesionActual.usuario = usuario_cedula;
-                        localStorage.setItem("sesion_usuario", JSON.stringify(sesionActual));
+                const sesionActual = obtenerSesionActivaLocal();
+                if (sesionActual && (sesionActual.user === viejoNombre || sesionActual.usuario === viejoNombre)) {
+                    sesionActual.user = usuario_cedula;
+                    sesionActual.usuario = usuario_cedula;
+                    window.__SESION_ACTIVA__ = sesionActual;
+                    const seg = obtenerInstanciaSeguridad();
+                    if (seg && seg.sesionActual) {
+                        seg.sesionActual.user = usuario_cedula;
+                        seg.sesionActual.usuario = usuario_cedula;
                     }
-                } catch (_) {}
+                    window.dispatchEvent(new CustomEvent("seguridad:sesion-actualizada", {
+                        detail: { sesion: sesionActual }
+                    }));
+                }
 
                 invalidarCacheUsuarios();
                 modal.remove();
@@ -331,7 +379,7 @@
 
         modal.querySelectorAll("[data-del-idx]").forEach((btn) => {
             btn.onclick = async () => {
-                if (typeof esAdminActual === "function" && !esAdminActual()) {
+                if (!esAdminSeguro()) {
                     return alert("⚠ Solo el administrador puede eliminar usuarios.");
                 }
                 const idx = parseInt(btn.getAttribute("data-del-idx"), 10);
@@ -353,13 +401,23 @@
         });
     };
 
+    const inicializarPanelAdmin = () => {
+        actualizarPantallaContadores(true);
+        if (esAdminSeguro()) {
+            cargarUsuariosDesdeMysql({ forzarRed: false });
+        }
+    };
+
+    window.addEventListener("seguridad:sesion-actualizada", inicializarPanelAdmin);
+    window.addEventListener("seguridad:listo", inicializarPanelAdmin);
+
     document.addEventListener("DOMContentLoaded", () => {
-        setTimeout(() => {
-            actualizarPantallaContadores(true);
-            if (typeof esAdminActual === "function" && esAdminActual()) {
-                cargarUsuariosDesdeMysql({ forzarRed: false });
-            }
-        }, 120);
+        const seg = obtenerInstanciaSeguridad();
+        if (seg && typeof seg.esperarSesion === "function") {
+            seg.esperarSesion().finally(inicializarPanelAdmin);
+        } else {
+            inicializarPanelAdmin();
+        }
     });
 
     window.addEventListener("pageshow", () => {

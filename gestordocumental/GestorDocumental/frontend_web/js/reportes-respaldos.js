@@ -8,6 +8,45 @@ window.ReportesRespaldos = (() => {
 
     const { extraerIdUnicoFila } = window.ReportesApi;
     const normStr = (v) => String(v || "").trim().toLowerCase();
+    const almacenRespaldosMemoria = new Map();
+
+    function leerMemoriaRespaldo(clave, defecto = null) {
+        if (almacenRespaldosMemoria.has(clave)) {
+            return almacenRespaldosMemoria.get(clave);
+        }
+        if (clave === CLAVE_RESPALDO_PDF && window.__RESPALDO_PDF_REPORTES__ && typeof window.__RESPALDO_PDF_REPORTES__ === "object") {
+            return window.__RESPALDO_PDF_REPORTES__;
+        }
+        if (clave === CLAVE_HISTORIAL && Array.isArray(window.__HISTORIAL_BORRADOS__)) {
+            return window.__HISTORIAL_BORRADOS__;
+        }
+        if (clave === CLAVE_EVENTOS_BORRADO && Array.isArray(window.__EVENTOS_BORRADO_REPORTES__)) {
+            return window.__EVENTOS_BORRADO_REPORTES__;
+        }
+        if (clave === "contratos_indexados" && Array.isArray(window.__CONTRATOS_INDEXADOS__)) {
+            return window.__CONTRATOS_INDEXADOS__;
+        }
+        if (clave === CLAVE_CONTEO_USUARIO && window.conteoReportesPorUsuario && typeof window.conteoReportesPorUsuario === "object") {
+            return window.conteoReportesPorUsuario;
+        }
+        return defecto;
+    }
+
+    function guardarMemoriaRespaldo(clave, valor) {
+        almacenRespaldosMemoria.set(clave, valor);
+        if (clave === CLAVE_RESPALDO_PDF) {
+            window.__RESPALDO_PDF_REPORTES__ = valor;
+        } else if (clave === CLAVE_HISTORIAL) {
+            window.__HISTORIAL_BORRADOS__ = valor;
+        } else if (clave === CLAVE_EVENTOS_BORRADO) {
+            window.__EVENTOS_BORRADO_REPORTES__ = valor;
+        } else if (clave === "contratos_indexados") {
+            window.__CONTRATOS_INDEXADOS__ = valor;
+        } else if (clave === CLAVE_CONTEO_USUARIO) {
+            window.conteoReportesPorUsuario = valor;
+        }
+        return true;
+    }
 
     function esUrlPdfValida(u) {
         if (typeof u !== "string") return false;
@@ -42,8 +81,12 @@ window.ReportesRespaldos = (() => {
         if (!reg || typeof reg !== "object") return "";
         const archReg = normStr(reg.archivo || reg.documentoOrigen || "");
         const userReg = normStr(reg.usuarioIndexo || reg.usuario_indexo || "");
-        try {
-            const mapaSi = JSON.parse(localStorage.getItem("si_por_fila") || "{}") || {};
+
+        const mapaSi = typeof window.leerMapaSiPorFila === "function"
+            ? window.leerMapaSiPorFila()
+            : leerMemoriaRespaldo("si_por_fila", {});
+
+        if (mapaSi && typeof mapaSi === "object") {
             for (const [k, t] of Object.entries(mapaSi)) {
                 if (!t || typeof t !== "object") continue;
                 const idTicket = String(t.idUnicoFila || k || "").trim();
@@ -54,22 +97,20 @@ window.ReportesRespaldos = (() => {
                     if (!userReg || !userTicket || userReg === userTicket) return idTicket;
                 }
             }
-        } catch (_) {}
+        }
         return "";
     }
 
-    function buscarEnListaLocal(claveStorage, idUnico, setNombres) {
-        try {
-            const lista = JSON.parse(localStorage.getItem(claveStorage) || "[]");
-            if (!Array.isArray(lista)) return null;
-            for (let i = lista.length - 1; i >= 0; i--) {
-                const r = lista[i];
-                if (!r) continue;
-                const rId = normStr(extraerIdUnicoFila(r));
-                const rNom = normStr(r.archivo || r.documentoOrigen || r.nombre || r.nombreArchivo);
-                if ((idUnico && rId === idUnico) || (rNom && setNombres.has(rNom))) return r;
-            }
-        } catch (_) {}
+    function buscarEnListaLocal(claveMemoria, idUnico, setNombres) {
+        const lista = leerMemoriaRespaldo(claveMemoria, []);
+        if (!Array.isArray(lista)) return null;
+        for (let i = lista.length - 1; i >= 0; i--) {
+            const r = lista[i];
+            if (!r) continue;
+            const rId = normStr(extraerIdUnicoFila(r));
+            const rNom = normStr(r.archivo || r.documentoOrigen || r.nombre || r.nombreArchivo);
+            if ((idUnico && rId === idUnico) || (rNom && setNombres.has(rNom))) return r;
+        }
         return null;
     }
 
@@ -82,25 +123,23 @@ window.ReportesRespaldos = (() => {
             setNombres.add(l.replace(/\.pdf$/i, ""));
         }
 
-        try {
-            const respaldo = JSON.parse(localStorage.getItem(CLAVE_RESPALDO_PDF) || "{}");
-            if (respaldo && typeof respaldo === "object") {
-                if (idUnico && respaldo[idUnico]) return respaldo[idUnico];
-                for (const [k, item] of Object.entries(respaldo)) {
-                    if (!item || typeof item !== "object") continue;
-                    const kNorm = normStr(k);
-                    const idItem = normStr(extraerIdUnicoFila(item));
-                    if (
-                        (idUnico && (idItem === idUnico || kNorm === idUnico)) ||
-                        setNombres.has(kNorm) ||
-                        setNombres.has(normStr(item.archivo)) ||
-                        setNombres.has(normStr(item.documentoOrigen))
-                    ) {
-                        return item;
-                    }
+        const respaldo = leerMemoriaRespaldo(CLAVE_RESPALDO_PDF, {});
+        if (respaldo && typeof respaldo === "object") {
+            if (idUnico && respaldo[idUnico]) return respaldo[idUnico];
+            for (const [k, item] of Object.entries(respaldo)) {
+                if (!item || typeof item !== "object") continue;
+                const kNorm = normStr(k);
+                const idItem = normStr(extraerIdUnicoFila(item));
+                if (
+                    (idUnico && (idItem === idUnico || kNorm === idUnico)) ||
+                    setNombres.has(kNorm) ||
+                    setNombres.has(normStr(item.archivo)) ||
+                    setNombres.has(normStr(item.documentoOrigen))
+                ) {
+                    return item;
                 }
             }
-        } catch (_) {}
+        }
 
         return (
             buscarEnListaLocal("lote_reportes_pendientes", idUnico, setNombres) ||
@@ -175,7 +214,8 @@ window.ReportesRespaldos = (() => {
 
     function guardarHistorial(tipo, detalle, datos, usuario, rol) {
         const ahora = Date.now();
-        const hist = JSON.parse(localStorage.getItem(CLAVE_HISTORIAL) || "[]");
+        const histPrev = leerMemoriaRespaldo(CLAVE_HISTORIAL, []);
+        const hist = Array.isArray(histPrev) ? [...histPrev] : [];
         hist.unshift({
             id: ahora + Math.random(),
             origen: "reporte_diario",
@@ -187,7 +227,7 @@ window.ReportesRespaldos = (() => {
             timestamp: ahora,
             datos
         });
-        localStorage.setItem(CLAVE_HISTORIAL, JSON.stringify(hist));
+        guardarMemoriaRespaldo(CLAVE_HISTORIAL, hist);
 
         if (typeof window.guardarEnHistorialBorrado === "function") {
             window.guardarEnHistorialBorrado({
@@ -209,28 +249,25 @@ window.ReportesRespaldos = (() => {
         const actor = String(item?.usuarioIndexo || item?.usuario_indexo || nombreMostrar || "").trim();
         const actorKey = actor.toLowerCase();
 
-        try {
-            const mapaConteo = JSON.parse(localStorage.getItem(CLAVE_CONTEO_USUARIO) || "{}") || {};
-            if (actorKey && typeof mapaConteo[actorKey] === "number") {
-                mapaConteo[actorKey] = Math.max(0, mapaConteo[actorKey] - 1);
-                localStorage.setItem(CLAVE_CONTEO_USUARIO, JSON.stringify(mapaConteo));
-            }
-        } catch (_) {}
+        const mapaPrev = leerMemoriaRespaldo(CLAVE_CONTEO_USUARIO, {});
+        const mapaConteo = mapaPrev && typeof mapaPrev === "object" ? { ...mapaPrev } : {};
+        if (actorKey && typeof mapaConteo[actorKey] === "number") {
+            mapaConteo[actorKey] = Math.max(0, mapaConteo[actorKey] - 1);
+            guardarMemoriaRespaldo(CLAVE_CONTEO_USUARIO, mapaConteo);
+        }
 
-        try {
-            const eventos = JSON.parse(localStorage.getItem(CLAVE_EVENTOS_BORRADO) || "[]");
-            const listaEv = Array.isArray(eventos) ? eventos : [];
-            listaEv.push({
-                id: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                idUnicoFila: idFilaUnico,
-                usuarioBorro: actor,
-                usuario: actor,
-                cantidad: 1,
-                procesadoEnIndexamiento: false,
-                fecha: Date.now()
-            });
-            localStorage.setItem(CLAVE_EVENTOS_BORRADO, JSON.stringify(listaEv));
-        } catch (_) {}
+        const eventosPrev = leerMemoriaRespaldo(CLAVE_EVENTOS_BORRADO, []);
+        const listaEv = Array.isArray(eventosPrev) ? [...eventosPrev] : [];
+        listaEv.push({
+            id: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            idUnicoFila: idFilaUnico,
+            usuarioBorro: actor,
+            usuario: actor,
+            cantidad: 1,
+            procesadoEnIndexamiento: false,
+            fecha: Date.now()
+        });
+        guardarMemoriaRespaldo(CLAVE_EVENTOS_BORRADO, listaEv);
 
         window.dispatchEvent(new CustomEvent("reportes:fila-eliminada", {
             detail: { idUnicoFila: idFilaUnico, usuario: actor, usuarioIndexo: actor, cantidad: 1 }
@@ -250,27 +287,25 @@ window.ReportesRespaldos = (() => {
             if (idFila) idsFilaEliminados.push(idFila);
         }
 
-        try { localStorage.setItem(CLAVE_CONTEO_USUARIO, JSON.stringify({})); } catch (_) {}
+        guardarMemoriaRespaldo(CLAVE_CONTEO_USUARIO, {});
 
-        try {
-            const eventos = JSON.parse(localStorage.getItem(CLAVE_EVENTOS_BORRADO) || "[]");
-            const listaEv = Array.isArray(eventos) ? eventos : [];
-            listaEv.push({
-                id: `ev_limpiar_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                tipo: "limpieza_total",
-                limpiezaTotal: true,
-                mensajeSi: `Se borraron todas las filas (${total}) en Limpiar Registros`,
-                idsUnicosFila: idsFilaEliminados,
-                usuarioBorro: nombreMostrar,
-                usuario: nombreMostrar,
-                cantidad: total,
-                totalEliminados: total,
-                borradosPorUsuario,
-                procesadoEnIndexamiento: false,
-                fecha: Date.now()
-            });
-            localStorage.setItem(CLAVE_EVENTOS_BORRADO, JSON.stringify(listaEv));
-        } catch (_) {}
+        const eventosPrev = leerMemoriaRespaldo(CLAVE_EVENTOS_BORRADO, []);
+        const listaEv = Array.isArray(eventosPrev) ? [...eventosPrev] : [];
+        listaEv.push({
+            id: `ev_limpiar_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            tipo: "limpieza_total",
+            limpiezaTotal: true,
+            mensajeSi: `Se borraron todas las filas (${total}) en Limpiar Registros`,
+            idsUnicosFila: idsFilaEliminados,
+            usuarioBorro: nombreMostrar,
+            usuario: nombreMostrar,
+            cantidad: total,
+            totalEliminados: total,
+            borradosPorUsuario,
+            procesadoEnIndexamiento: false,
+            fecha: Date.now()
+        });
+        guardarMemoriaRespaldo(CLAVE_EVENTOS_BORRADO, listaEv);
 
         window.conteoReportesPorUsuario = {};
         window.totalRegistrosReportesMysql = 0;
@@ -296,7 +331,7 @@ window.ReportesRespaldos = (() => {
             const idxUser = String(reg?.usuarioIndexo || reg?.usuario_indexo || nombreMostrar || "").trim().toLowerCase();
             if (idxUser) conteoPorUsuario[idxUser] = (conteoPorUsuario[idxUser] || 0) + 1;
         }
-        try { localStorage.setItem(CLAVE_CONTEO_USUARIO, JSON.stringify(conteoPorUsuario)); } catch (_) {}
+        guardarMemoriaRespaldo(CLAVE_CONTEO_USUARIO, conteoPorUsuario);
         window.conteoReportesPorUsuario = conteoPorUsuario;
         window.totalRegistrosReportesMysql = registros.length;
     }

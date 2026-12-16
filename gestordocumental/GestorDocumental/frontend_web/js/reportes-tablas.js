@@ -11,30 +11,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     } = window.ReportesRespaldos;
     const { abrirDetalle, abrirEdicionIndividual, iniciarEdicionSecuencial, inicializarEventosModales } = window.ReportesModales;
 
-    let sesion = null;
-    try { sesion = JSON.parse(localStorage.getItem("sesion_usuario")); } catch {}
-
-    const rol = String(sesion?.rol || "lector").toLowerCase();
-    const esAdmin = rol === "administrador";
-    const puedeGestionarFilas = rol === "administrador" || rol === "usuario";
-    const nombreMostrar = sesion?.user || "Usuario";
-
-    document.getElementById("headerUsuarioTexto").textContent = nombreMostrar;
-    document.getElementById("headerRolBadge").textContent = rol;
-    document.getElementById("headerInicialAvatar").textContent = nombreMostrar.charAt(0).toUpperCase() || "U";
-
-    const aviso = document.getElementById("avisoRolReporte");
-    if (puedeGestionarFilas) {
-        aviso.textContent = `Modo ${esAdmin ? "Administrador" : "Usuario"}: buscador manual de horas (Desde/Hasta), unión día 20 a fin de mes, edición, borrado e historial.`;
-        aviso.className = esAdmin ? "text-amber-700 font-medium" : "text-indigo-700 font-medium";
-        document.getElementById("btnEditarSeleccionadas").classList.remove("hidden");
-        document.getElementById("btnHistorialReporte").classList.remove("hidden");
-        document.getElementById("thSeleccionReporte").classList.remove("hidden");
-    } else {
-        aviso.textContent = "Modo Lector: solo consulta y exportación.";
-    }
-    if (esAdmin) document.getElementById("btnLimpiarRegistros").classList.remove("hidden");
-
     const tbody = document.getElementById("tablaReportesBody");
     const inputFecha = document.getElementById("fechaFiltro");
     const inputHoraDesde = document.getElementById("horaDesde");
@@ -51,17 +27,88 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     if (!tbody || !inputFecha) return;
 
-    if (!puedeGestionarFilas && btnExcel) {
-        btnExcel.classList.add("opacity-50", "cursor-not-allowed");
-        btnExcel.title = "Solo disponible para roles Usuario y Administrador";
-    }
-
     const hoy = new Date();
     inputFecha.value = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}-${String(hoy.getDate()).padStart(2, "0")}`;
 
     let registrosCrudosMysql = [];
     let registrosMysql = [];
     const idsSeleccionados = new Set();
+
+    let sesionActiva = null;
+    let rol = "lector";
+    let esAdmin = false;
+    let puedeGestionarFilas = false;
+    let nombreMostrar = "";
+
+    function obtenerSesionSegura() {
+        const seg = window.SeguridadCentral || window.seguridadCentral;
+        if (seg) {
+            if (typeof seg.obtenerSesion === "function") {
+                const s = seg.obtenerSesion();
+                if (s) return s;
+            }
+            if (seg.sesionActual) return seg.sesionActual;
+            if (seg.sesion) return seg.sesion;
+        }
+        if (window.GestorPermisos && typeof window.GestorPermisos.obtenerSesion === "function") {
+            const s = window.GestorPermisos.obtenerSesion();
+            if (s) return s;
+        }
+        return window.__SESION_ACTIVA__ || null;
+    }
+
+    function aplicarEstadoPermisos() {
+        sesionActiva = obtenerSesionSegura();
+        const rolDetectado = String(sesionActiva?.rol || sesionActiva?.role || "").trim().toLowerCase();
+        rol = ["administrador", "usuario", "lector"].includes(rolDetectado) ? rolDetectado : "lector";
+        esAdmin = rol === "administrador";
+        puedeGestionarFilas = rol === "administrador" || rol === "usuario";
+        nombreMostrar = String(
+            sesionActiva?.usuario || sesionActiva?.user || sesionActiva?.nombre || ""
+        ).trim();
+
+        const elUsuario = document.getElementById("headerUsuarioTexto");
+        const elBadge = document.getElementById("headerRolBadge");
+        const elAvatar = document.getElementById("headerInicialAvatar");
+        const aviso = document.getElementById("avisoRolReporte");
+        const btnEditarSel = document.getElementById("btnEditarSeleccionadas");
+        const btnHistorial = document.getElementById("btnHistorialReporte");
+        const thSeleccion = document.getElementById("thSeleccionReporte");
+        const btnLimpiarReg = document.getElementById("btnLimpiarRegistros");
+
+        if (elUsuario) elUsuario.textContent = nombreMostrar;
+        if (elBadge) elBadge.textContent = rol;
+        if (elAvatar) elAvatar.textContent = nombreMostrar ? nombreMostrar.charAt(0).toUpperCase() : "";
+
+        if (aviso) {
+            if (puedeGestionarFilas) {
+                aviso.textContent = `Modo ${esAdmin ? "Administrador" : "Usuario"}: buscador manual de horas (Desde/Hasta), unión día 20 a fin de mes, edición, borrado e historial.`;
+                aviso.className = esAdmin ? "text-amber-700 font-medium" : "text-indigo-700 font-medium";
+            } else {
+                aviso.textContent = "Modo Lector: solo consulta y exportación.";
+                aviso.className = "text-slate-600 font-medium";
+            }
+        }
+
+        btnEditarSel?.classList.toggle("hidden", !puedeGestionarFilas);
+        btnHistorial?.classList.toggle("hidden", !puedeGestionarFilas);
+        thSeleccion?.classList.toggle("hidden", !puedeGestionarFilas);
+        btnLimpiarReg?.classList.toggle("hidden", !esAdmin);
+
+        if (btnExcel) {
+            btnExcel.classList.toggle("opacity-50", !puedeGestionarFilas);
+            btnExcel.classList.toggle("cursor-not-allowed", !puedeGestionarFilas);
+            btnExcel.title = puedeGestionarFilas
+                ? "Generar Excel Reporte Diario"
+                : "Solo disponible para roles Usuario y Administrador";
+        }
+    }
+
+    const segInstancia = window.SeguridadCentral || window.seguridadCentral;
+    if (segInstancia && typeof segInstancia.esperarSesion === "function") {
+        await segInstancia.esperarSesion();
+    }
+    aplicarEstadoPermisos();
 
     function registrarBorrado24h(registro, tipo = "fila") {
         if (typeof window.guardarEnHistorialBorrado === "function") {
@@ -93,10 +140,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     function notificarCambioAControlTiempos(listaActual = registrosMysql) {
         try {
-            localStorage.setItem("contratos_indexados", JSON.stringify(Array.isArray(listaActual) ? listaActual : []));
-        } catch {}
-        try {
-            window.dispatchEvent(new Event("reportes_actualizados"));
+            window.__CONTRATOS_INDEXADOS__ = Array.isArray(listaActual) ? listaActual : [];
+            window.dispatchEvent(new CustomEvent("reportes_actualizados", {
+                detail: { registros: window.__CONTRATOS_INDEXADOS__ }
+            }));
         } catch {}
     }
 
@@ -184,8 +231,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     function enriquecerHorasRegistros() {
-        let loteLocal = [];
-        try { loteLocal = JSON.parse(localStorage.getItem("lote_reportes_pendientes")) || []; } catch {}
+        const loteLocal = Array.isArray(window.__LOTE_REPORTES_PENDIENTES__)
+            ? window.__LOTE_REPORTES_PENDIENTES__
+            : [];
         registrosMysql = registrosCrudosMysql.map((r) => {
             const horaResuelta = exp.resolverHoraRegistro(r, loteLocal);
             return { ...r, horaRegistro: horaResuelta, horaMinutos: exp.convertirHoraAMinutos(horaResuelta) };
@@ -204,7 +252,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             registrosCrudosMysql = lista.map((r) => normalizarRegistroMysql(r, buscarRespaldoLocalPorFila(r)));
             enriquecerHorasRegistros();
             sincronizarConteoConIndexamiento(registrosMysql, nombreMostrar);
-            try { localStorage.setItem("contratos_indexados", JSON.stringify(registrosMysql)); } catch {}
+            notificarCambioAControlTiempos(registrosMysql);
             if (estadoMysql) {
                 estadoMysql.textContent = `MySQL conectado (${registrosMysql.length} registros)`;
                 estadoMysql.className = "text-[11px] text-emerald-700 font-medium";
@@ -296,30 +344,33 @@ document.addEventListener("DOMContentLoaded", async () => {
         btnEdit.className = "px-2 py-0.5 bg-indigo-600 text-white rounded text-[10px] ml-1 mr-1 hover:bg-indigo-500 cursor-pointer";
         btnEdit.addEventListener("click", () => abrirEdicionIndividual(item, puedeGestionarFilas));
 
-        const btnDel = document.createElement("button");
-        btnDel.type = "button";
-        btnDel.textContent = "Borrar fila";
-        btnDel.className = "px-2 py-0.5 bg-red-600 text-white rounded text-[10px] hover:bg-red-500 cursor-pointer";
-        btnDel.addEventListener("click", async () => {
-            if (idFila === null) return alert("⚠ Esta fila no tiene ID en MySQL.");
-            if (!confirm(`¿Borrar la fila del contrato "${folioStr || clienteStr || idFila}" de MySQL?`)) return;
-            try {
-                await eliminarCliente(idFila);
-            } catch (err) {
-                console.error("Error al borrar fila en MySQL:", err);
-                return alert(`⚠ No se pudo borrar de MySQL: ${err.message}`);
-            }
-            idsSeleccionados.delete(claveFila);
-            emitirEventoBorradoFila(item, nombreMostrar);
-            guardarHistorial("fila", `Reporte fila ${folioStr || ""} (${clienteStr || ""})`, item, nombreMostrar, rol);
-            registrarBorrado24h(item, "fila");
-            await cargarRegistrosDesdeMysql();
-            notificarCambioAControlTiempos(registrosMysql);
-            alert("✔ Fila eliminada de MySQL y registrada en el historial.");
-        });
-
         tdAcc.appendChild(btnEdit);
-        tdAcc.appendChild(btnDel);
+
+        if (esAdmin) {
+            const btnDel = document.createElement("button");
+            btnDel.type = "button";
+            btnDel.textContent = "Borrar fila";
+            btnDel.className = "px-2 py-0.5 bg-red-600 text-white rounded text-[10px] hover:bg-red-500 cursor-pointer";
+            btnDel.addEventListener("click", async () => {
+                if (idFila === null) return alert("⚠ Esta fila no tiene ID en MySQL.");
+                if (!confirm(`¿Borrar la fila del contrato "${folioStr || clienteStr || idFila}" de MySQL?`)) return;
+                try {
+                    await eliminarCliente(idFila);
+                } catch (err) {
+                    console.error("Error al borrar fila en MySQL:", err);
+                    return alert(`⚠ No se pudo borrar de MySQL: ${err.message}`);
+                }
+                idsSeleccionados.delete(claveFila);
+                emitirEventoBorradoFila(item, nombreMostrar);
+                guardarHistorial("fila", `Reporte fila ${folioStr || ""} (${clienteStr || ""})`, item, nombreMostrar, rol);
+                registrarBorrado24h(item, "fila");
+                await cargarRegistrosDesdeMysql();
+                notificarCambioAControlTiempos(registrosMysql);
+                alert("✔ Fila eliminada de MySQL y registrada en el historial.");
+            });
+            tdAcc.appendChild(btnDel);
+        }
+
         return tdAcc;
     }
 
@@ -393,17 +444,21 @@ document.addEventListener("DOMContentLoaded", async () => {
         renderizarTabla();
     }
 
-    inicializarEventosModales({
-        puedeGestionarFilas,
-        onGuardadoEdicion: async () => {
-            await cargarRegistrosDesdeMysql();
-            notificarCambioAControlTiempos(registrosMysql);
-        },
-        onRecargar: async () => {
-            await cargarRegistrosDesdeMysql();
-            notificarCambioAControlTiempos(registrosMysql);
-        }
-    });
+    function enlazarModalesActuales() {
+        inicializarEventosModales({
+            puedeGestionarFilas,
+            onGuardadoEdicion: async () => {
+                await cargarRegistrosDesdeMysql();
+                notificarCambioAControlTiempos(registrosMysql);
+            },
+            onRecargar: async () => {
+                await cargarRegistrosDesdeMysql();
+                notificarCambioAControlTiempos(registrosMysql);
+            }
+        });
+    }
+
+    enlazarModalesActuales();
 
     btnEditarSeleccionadas?.addEventListener("click", () => {
         if (!puedeGestionarFilas) return;
@@ -522,10 +577,18 @@ document.addEventListener("DOMContentLoaded", async () => {
     };
 
     const sincronizarVista = async () => {
+        aplicarEstadoPermisos();
+        enlazarModalesActuales();
         actualizarReglaCortesUI();
         await cargarRegistrosDesdeMysql();
         correrLimpiezaSegura();
     };
+
+    window.addEventListener("seguridad:sesion-actualizada", () => {
+        aplicarEstadoPermisos();
+        enlazarModalesActuales();
+        renderizarTabla();
+    });
 
     await sincronizarVista();
     setInterval(correrLimpiezaSegura, 60 * 60 * 1000);
