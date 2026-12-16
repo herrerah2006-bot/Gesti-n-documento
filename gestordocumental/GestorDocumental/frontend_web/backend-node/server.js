@@ -433,7 +433,7 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-// Endpoint de sesión verificada contra MySQL (datos sensibles censurados)
+// Endpoint de sesión verificada contra MySQL (rol visible, datos sensibles censurados)
 app.get('/api/auth/sesion', async (req, res) => {
   try {
     const sesion = await obtenerSesionDesdeBase(req);
@@ -442,7 +442,7 @@ app.get('/api/auth/sesion', async (req, res) => {
       return res.status(401).json({
         autenticado: false,
         usuario: censurarValor(),
-        rol: censurarValor(),
+        rol: null,
       });
     }
 
@@ -450,7 +450,7 @@ app.get('/api/auth/sesion', async (req, res) => {
       autenticado: true,
       usuario: censurarValor(),
       correo: censurarValor(),
-      rol: censurarValor(),
+      rol: sesion.rol,
       contrasena: censurarValor(),
       activo: sesion.activo,
       debeCambiarClave: sesion.debeCambiarClave,
@@ -460,7 +460,7 @@ app.get('/api/auth/sesion', async (req, res) => {
     return res.status(500).json({
       autenticado: false,
       usuario: censurarValor(),
-      rol: censurarValor(),
+      rol: null,
     });
   }
 });
@@ -473,7 +473,7 @@ app.post('/api/auth/logout', (req, res) => {
   });
 });
 
-// 0. Usuarios: solo devuelve el usuario de la sesión activa y censura datos sensibles en respuesta
+// 0. Usuarios: solo devuelve el usuario de la sesión activa (rol visible, datos sensibles censurados)
 app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
   console.log('👥 [GET /api/usuarios] Consultando usuario de sesión activa en MySQL...');
   try {
@@ -499,13 +499,13 @@ app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
       usuario_cedula: censurarValor(),
       correo: censurarValor(),
       contrasena: censurarValor(),
-      rol: censurarValor(),
+      rol: String(fila.rol || '').trim().toLowerCase(),
       activo: Number(fila.activo),
       debe_cambiar_clave: Number(fila.debe_cambiar_clave),
       fecha_creacion: fila.fecha_creacion,
     };
 
-    console.log('✔ [GET /api/usuarios] Devuelto registro censurado del usuario en sesión.');
+    console.log('✔ [GET /api/usuarios] Devuelto registro del usuario en sesión.');
     return res.status(200).json([registroCensurado]);
   } catch (err) {
     console.error('❌ [GET /api/usuarios] Error al consultar usuario:', err);
@@ -523,7 +523,7 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
   const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
 
-  console.log('➕ [POST /api/usuarios] Creando usuario -> datos censurados en log');
+  console.log('➕ [POST /api/usuarios] Creando usuario -> datos sensibles censurados en log');
 
   if (!usuarioCedula || !contrasena || !ROLES_VALIDOS.has(rol)) {
     return res.status(400).json({
@@ -551,7 +551,7 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
       usuario_cedula: censurarValor(),
       correo: censurarValor(),
       contrasena: censurarValor(),
-      rol: censurarValor(),
+      rol,
       activo,
     });
   } catch (err) {
@@ -677,7 +677,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
   limpiarSolicitudesVencidas();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
-  console.log(`📩 [REGISTRO] Solicitud recibida -> rol: ${censurarValor()}`);
+  console.log(`📩 [REGISTRO] Solicitud recibida -> rol: ${rol}`);
 
   if (!correo || !['administrador', 'usuario', 'lector'].includes(rol)) {
     console.log('⚠ [REGISTRO] Solicitud rechazada: datos inválidos.');
@@ -759,14 +759,14 @@ app.post('/api/usuarios/registro', async (req, res) => {
       });
     });
 
-    console.log('✔ [REGISTRO] Solicitud pendiente creada (datos censurados).');
+    console.log('✔ [REGISTRO] Solicitud pendiente creada (datos sensibles censurados).');
 
     return res.status(200).json({
       status: 'pending',
       token,
       usuarioAsignado: censurarValor(),
       contrasenaTemporal: censurarValor(),
-      rol: censurarValor(),
+      rol,
       correo: censurarValor(),
       enlaceAprobacion,
       correoAdminEnviado: true,
@@ -781,7 +781,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
   }
 });
 
-// 2. Consultar solicitud pendiente por token (censurando datos sensibles)
+// 2. Consultar solicitud pendiente por token (rol visible, datos sensibles censurados)
 app.get('/api/usuarios/solicitud', (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.query?.token || '').trim();
@@ -799,7 +799,7 @@ app.get('/api/usuarios/solicitud', (req, res) => {
     status: 'success',
     estado: solicitud.estado || 'pendiente_aprobacion',
     correo: censurarValor(),
-    rol: censurarValor(),
+    rol: solicitud.rol,
     usuarioAsignado: censurarValor(),
     contrasenaTemporal: censurarValor(),
     enlaceActivacion: solicitud.enlaceActivacion || '',
@@ -911,7 +911,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       usuario: censurarValor(),
       contrasenaTemporal: censurarValor(),
       correo: censurarValor(),
-      rol: censurarValor(),
+      rol: solicitud.rol,
       tokenActivacion,
       enlaceActivacion,
       mensaje: 'Solicitud aprobada. Se guardará en MySQL cuando se abra el enlace de activación.',
@@ -952,7 +952,7 @@ app.post('/api/usuarios/activar', async (req, res) => {
         status: 'success',
         usuario: censurarValor(),
         correo: censurarValor(),
-        rol: censurarValor(),
+        rol: solicitud.rol,
         debeCambiarClave: true,
         mensaje: 'Cuenta ya activa en MySQL.',
       });
@@ -976,7 +976,7 @@ app.post('/api/usuarios/activar', async (req, res) => {
       status: 'success',
       usuario: censurarValor(),
       correo: censurarValor(),
-      rol: censurarValor(),
+      rol: solicitud.rol,
       debeCambiarClave: true,
       mensaje: 'Cuenta activada y guardada en MySQL correctamente.',
     });
@@ -989,7 +989,7 @@ app.post('/api/usuarios/activar', async (req, res) => {
   }
 });
 
-// 4. Login de usuario (compara contra hash bcrypt y censura datos sensibles en respuesta)
+// 4. Login de usuario (compara contra hash bcrypt, devuelve rol y censura datos sensibles)
 async function manejarLogin(req, res) {
   const usuarioIngresado = String(req.body?.usuario || '').trim();
   const contrasenaIngresada = String(req.body?.contrasena || '').trim();
@@ -1056,13 +1056,13 @@ async function manejarLogin(req, res) {
 
     establecerCookieSesion(req, res, { ...userRow, rol: rolLimpio });
 
-    console.log('✔ [LOGIN] Acceso concedido a usuario censurado.');
+    console.log(`✔ [LOGIN] Acceso concedido -> rol: ${rolLimpio}`);
     return res.status(200).json({
       status: 'success',
       autenticado: true,
       usuario: censurarValor(),
       correo: censurarValor(),
-      rol: censurarValor(),
+      rol: rolLimpio,
       contrasena: censurarValor(),
       activo: Number(userRow.activo),
       debeCambiarClave: Number(userRow.debe_cambiar_clave) === 1,
