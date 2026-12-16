@@ -20,12 +20,15 @@ const MAILJET_FROM_NAME = process.env.MAILJET_FROM_NAME || 'Centro de Gestión D
 const MAX_ADMINISTRADORES = 3;
 const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
+const TTL_CACHE_SESION_MS = 5000;
 const NOMBRE_COOKIE_SESION = 'gd_session';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update(`${CORREO_ADMIN_DESTINO}|${process.env.DB_PASSWORD || 'gd_secret_key'}`).digest('hex');
 const ROLES_VALIDOS = new Set(['administrador', 'usuario', 'lector']);
 const BCRYPT_ROUNDS = 10;
 
 const SOLICITUDES_PENDIENTES = new Map();
+const CACHE_SESIONES = new Map();
+let clienteDriveCache = null;
 
 function limpiarSolicitudesVencidas() {
   const ahora = Date.now();
@@ -33,6 +36,11 @@ function limpiarSolicitudesVencidas() {
     const referencia = valor?.aprobadoEn || valor?.creadoEn || 0;
     if (ahora - referencia > TTL_SOLICITUD_MS) {
       SOLICITUDES_PENDIENTES.delete(clave);
+    }
+  }
+  for (const [clave, entry] of CACHE_SESIONES.entries()) {
+    if (ahora - entry.ts > TTL_CACHE_SESION_MS) {
+      CACHE_SESIONES.delete(clave);
     }
   }
 }
@@ -185,6 +193,11 @@ function limpiarCookieSesion(req, res) {
   });
 }
 
+function invalidarCacheSesionUsuario(usuario) {
+  if (!usuario) return;
+  CACHE_SESIONES.delete(String(usuario).trim());
+}
+
 async function obtenerSesionDesdeBase(req) {
   const cookies = parsearCookies(req);
   const payload = verificarTokenSesion(cookies[NOMBRE_COOKIE_SESION]);
@@ -192,30 +205,41 @@ async function obtenerSesionDesdeBase(req) {
     return null;
   }
 
+  const claveUsuario = String(payload.usuario).trim();
+  const cached = CACHE_SESIONES.get(claveUsuario);
+  if (cached && Date.now() - cached.ts <= TTL_CACHE_SESION_MS) {
+    return cached.sesion;
+  }
+
   const [rows] = await conTimeout(
     pool.query(
-      'SELECT id, usuario_cedula, correo, rol, activo, debe_cambiar_clave FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
-      [String(payload.usuario).trim()]
+      'SELECT usuario_cedula, rol, activo, debe_cambiar_clave FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
+      [claveUsuario]
     ),
     10000,
     'Timeout al verificar sesión activa en MySQL.'
   );
 
-  if (!rows.length) return null;
+  if (!rows.length) {
+    CACHE_SESIONES.delete(claveUsuario);
+    return null;
+  }
   const fila = rows[0];
   const rolLimpio = String(fila.rol || '').trim().toLowerCase();
   if (Number(fila.activo) !== 1 || !ROLES_VALIDOS.has(rolLimpio)) {
+    CACHE_SESIONES.delete(claveUsuario);
     return null;
   }
 
-  return {
-    id: fila.id,
+  const sesion = {
     usuario: String(fila.usuario_cedula).trim(),
-    correo: fila.correo,
     rol: rolLimpio,
     activo: Number(fila.activo),
     debeCambiarClave: Number(fila.debe_cambiar_clave) === 1,
   };
+
+  CACHE_SESIONES.set(claveUsuario, { ts: Date.now(), sesion });
+  return sesion;
 }
 
 async function exigirSesionEnBase(req, res, next) {
@@ -293,11 +317,11 @@ async function resolverUsuarioUnico(correo) {
   let candidato = base;
   for (let i = 0; i < 20; i++) {
     const [rows] = await conTimeout(
-      pool.query('SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(usuario_cedula) = LOWER(?)', [candidato]),
+      pool.query('SELECT 1 FROM usuarios WHERE LOWER(usuario_cedula) = LOWER(?) LIMIT 1', [candidato]),
       10000,
       'Timeout al verificar disponibilidad de usuario.'
     );
-    if (Number(rows[0]?.total || 0) === 0) {
+    if (!rows.length) {
       return candidato;
     }
     candidato = `${base.slice(0, 25)}${Math.floor(10 + Math.random() * 89)}`;
@@ -390,6 +414,10 @@ function normalizarEntero(valor, porDefecto = 0) {
 
 // Soporta GOOGLE_CREDENTIALS_JSON (ideal para nube) o archivo service-account.json
 function crearClienteDrive() {
+  if (clienteDriveCache) {
+    return clienteDriveCache;
+  }
+
   const scopes = ['https://www.googleapis.com/auth/drive.readonly'];
 
   if (process.env.GOOGLE_CREDENTIALS_JSON) {
@@ -398,7 +426,8 @@ function crearClienteDrive() {
       credentials,
       scopes,
     });
-    return google.drive({ version: 'v3', auth });
+    clienteDriveCache = google.drive({ version: 'v3', auth });
+    return clienteDriveCache;
   }
 
   const keyFile = process.env.GOOGLE_APPLICATION_CREDENTIALS
@@ -410,7 +439,8 @@ function crearClienteDrive() {
     scopes,
   });
 
-  return google.drive({ version: 'v3', auth });
+  clienteDriveCache = google.drive({ version: 'v3', auth });
+  return clienteDriveCache;
 }
 
 // Endpoint de salud para verificar conexión a MySQL en la nube
@@ -466,6 +496,11 @@ app.get('/api/auth/sesion', async (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => {
+  const cookies = parsearCookies(req);
+  const payload = verificarTokenSesion(cookies[NOMBRE_COOKIE_SESION]);
+  if (payload?.usuario) {
+    invalidarCacheSesionUsuario(payload.usuario);
+  }
   limpiarCookieSesion(req, res);
   return res.status(200).json({
     status: 'success',
@@ -479,7 +514,7 @@ app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
   try {
     const [rows] = await conTimeout(
       pool.query(
-        'SELECT id, usuario_cedula, correo, rol, activo, debe_cambiar_clave, fecha_creacion FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
+        'SELECT id, usuario_cedula, rol, activo, debe_cambiar_clave, fecha_creacion FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
         [req.sesion.usuario]
       ),
       12000,
@@ -544,6 +579,7 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
       12000,
       'Timeout al crear usuario en MySQL.'
     );
+    invalidarCacheSesionUsuario(usuarioCedula);
     console.log(`✔ [POST /api/usuarios] Usuario creado con ID ${result.insertId} y clave hasheada.`);
     return res.status(201).json({
       status: 'success',
@@ -583,7 +619,7 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
 
   try {
     const [actualRows] = await conTimeout(
-      pool.query('SELECT correo, contrasena FROM usuarios WHERE id = ? LIMIT 1', [id]),
+      pool.query('SELECT usuario_cedula, correo, contrasena FROM usuarios WHERE id = ? LIMIT 1', [id]),
       12000,
       'Timeout al consultar usuario actual en MySQL.'
     );
@@ -617,6 +653,8 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
       });
     }
 
+    invalidarCacheSesionUsuario(actualRows[0].usuario_cedula);
+    invalidarCacheSesionUsuario(usuarioCedula);
     console.log(`✔ [PUT /api/usuarios/${id}] Datos y clave hasheada guardados en MySQL.`);
     return res.status(200).json({
       status: 'success',
@@ -647,6 +685,11 @@ app.delete('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador'])
   }
 
   try {
+    const [targetRows] = await conTimeout(
+      pool.query('SELECT usuario_cedula FROM usuarios WHERE id = ? LIMIT 1', [id]),
+      12000,
+      'Timeout al consultar usuario antes de eliminar.'
+    );
     const [result] = await conTimeout(
       pool.query('DELETE FROM usuarios WHERE id = ?', [id]),
       12000,
@@ -657,6 +700,9 @@ app.delete('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador'])
         status: 'error',
         mensaje: `No se encontró el usuario con ID ${id} en MySQL.`,
       });
+    }
+    if (targetRows[0]?.usuario_cedula) {
+      invalidarCacheSesionUsuario(targetRows[0].usuario_cedula);
     }
     console.log(`✔ [DELETE /api/usuarios/${id}] Usuario eliminado de MySQL.`);
     return res.status(200).json({
@@ -698,11 +744,11 @@ app.post('/api/usuarios/registro', async (req, res) => {
     }
 
     const [existeRows] = await conTimeout(
-      pool.query('SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(correo) = LOWER(?)', [correo]),
+      pool.query('SELECT 1 FROM usuarios WHERE LOWER(correo) = LOWER(?) LIMIT 1', [correo]),
       12000,
       'Timeout al consultar correo en MySQL.'
     );
-    if (existeRows[0].total > 0) {
+    if (existeRows.length > 0) {
       console.log('⚠ [REGISTRO] Correo ya registrado en MySQL.');
       return res.status(409).json({
         status: 'error',
@@ -712,11 +758,11 @@ app.post('/api/usuarios/registro', async (req, res) => {
 
     if (rol === 'administrador') {
       const [adminRows] = await conTimeout(
-        pool.query("SELECT COUNT(*) AS total FROM usuarios WHERE rol = 'administrador'"),
+        pool.query("SELECT 1 FROM usuarios WHERE rol = 'administrador' LIMIT ?", [MAX_ADMINISTRADORES]),
         12000,
         'Timeout al consultar administradores en MySQL.'
       );
-      if (adminRows[0].total >= MAX_ADMINISTRADORES) {
+      if (adminRows.length >= MAX_ADMINISTRADORES) {
         console.log('⚠ [REGISTRO] Límite máximo de administradores alcanzado.');
         return res.status(400).json({
           status: 'error',
@@ -833,11 +879,11 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
 
   try {
     const [correoRows] = await conTimeout(
-      pool.query('SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(correo) = LOWER(?)', [solicitud.correo]),
+      pool.query('SELECT 1 FROM usuarios WHERE LOWER(correo) = LOWER(?) LIMIT 1', [solicitud.correo]),
       12000,
       'Timeout al verificar correo en MySQL.'
     );
-    if (correoRows[0].total > 0) {
+    if (correoRows.length > 0) {
       SOLICITUDES_PENDIENTES.delete(token);
       console.log('⚠ [APROBAR] Correo ya existe en MySQL.');
       return res.status(409).json({
@@ -847,11 +893,11 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
     }
 
     const [userRows] = await conTimeout(
-      pool.query('SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(usuario_cedula) = LOWER(?)', [usuarioAsignado]),
+      pool.query('SELECT 1 FROM usuarios WHERE LOWER(usuario_cedula) = LOWER(?) LIMIT 1', [usuarioAsignado]),
       12000,
       'Timeout al verificar usuario en MySQL.'
     );
-    if (userRows[0].total > 0) {
+    if (userRows.length > 0) {
       console.log('⚠ [APROBAR] Nombre de usuario ya en uso.');
       return res.status(409).json({
         status: 'error',
@@ -861,11 +907,11 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
 
     if (solicitud.rol === 'administrador') {
       const [adminRows] = await conTimeout(
-        pool.query("SELECT COUNT(*) AS total FROM usuarios WHERE rol = 'administrador'"),
+        pool.query("SELECT 1 FROM usuarios WHERE rol = 'administrador' LIMIT ?", [MAX_ADMINISTRADORES]),
         12000,
         'Timeout al verificar límite de administradores.'
       );
-      if (adminRows[0].total >= MAX_ADMINISTRADORES) {
+      if (adminRows.length >= MAX_ADMINISTRADORES) {
         console.log('⚠ [APROBAR] Límite máximo de administradores alcanzado.');
         return res.status(400).json({
           status: 'error',
@@ -942,11 +988,11 @@ app.post('/api/usuarios/activar', async (req, res) => {
 
   try {
     const [correoRows] = await conTimeout(
-      pool.query('SELECT COUNT(*) AS total FROM usuarios WHERE LOWER(correo) = LOWER(?)', [solicitud.correo]),
+      pool.query('SELECT 1 FROM usuarios WHERE LOWER(correo) = LOWER(?) LIMIT 1', [solicitud.correo]),
       12000,
       'Timeout al verificar correo en MySQL.'
     );
-    if (correoRows[0].total > 0) {
+    if (correoRows.length > 0) {
       SOLICITUDES_PENDIENTES.delete(token);
       return res.status(200).json({
         status: 'success',
@@ -969,6 +1015,7 @@ app.post('/api/usuarios/activar', async (req, res) => {
       'Timeout al activar usuario en MySQL.'
     );
 
+    invalidarCacheSesionUsuario(solicitud.usuarioAsignado);
     SOLICITUDES_PENDIENTES.delete(token);
     console.log('✔ [ACTIVAR] Usuario guardado en MySQL con clave hasheada.');
 
@@ -1054,6 +1101,7 @@ async function manejarLogin(req, res) {
       });
     }
 
+    invalidarCacheSesionUsuario(userRow.usuario_cedula);
     establecerCookieSesion(req, res, { ...userRow, rol: rolLimpio });
 
     console.log(`✔ [LOGIN] Acceso concedido -> rol: ${rolLimpio}`);
@@ -1129,6 +1177,7 @@ app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase, async (req, res) => 
       'Timeout al actualizar contraseña en MySQL.'
     );
 
+    invalidarCacheSesionUsuario(usuario);
     console.log('✔ [CAMBIAR-CLAVE] Contraseña hasheada actualizada en MySQL.');
     return res.status(200).json({
       status: 'success',
@@ -1145,13 +1194,16 @@ app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase, async (req, res) => 
 
 // 6. Documentos / Contratos indexados
 app.get('/api/clientes', exigirSesionEnBase, async (req, res) => {
-  console.log('📄 [GET /api/clientes] Consultando documentos en MySQL...');
+  const limiteSolicitado = normalizarEntero(req.query?.limit, 150);
+  const limiteFinal = limiteSolicitado > 0 ? Math.min(limiteSolicitado, 500) : 150;
+  console.log(`📄 [GET /api/clientes] Consultando hasta ${limiteFinal} documentos en MySQL...`);
   try {
     const [rows] = await conTimeout(
       pool.query(
         `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id,
-                observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, drive_url, usuario_indexo
-         FROM documentos ORDER BY id DESC`
+                observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, usuario_indexo
+         FROM documentos ORDER BY id DESC LIMIT ?`,
+        [limiteFinal]
       ),
       15000,
       'Timeout al consultar documentos en MySQL.'
@@ -1169,7 +1221,7 @@ app.get('/api/clientes', exigirSesionEnBase, async (req, res) => {
       codigoEmpresa: r.codigo_empresa || '',
       areaEmpresa: r.area_empresa || '',
       archivo: r.archivo || '',
-      driveUrl: r.drive_url || '',
+      driveUrl: censurarValor(),
       usuarioIndexo: r.usuario_indexo || '',
       usuario_indexo: r.usuario_indexo || '',
     }));
@@ -1378,13 +1430,16 @@ app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 
 
 // 7. Control de tiempos
 app.get('/api/control-tiempos', exigirSesionEnBase, async (req, res) => {
-  console.log('⏱ [GET /api/control-tiempos] Consultando control de tiempos...');
+  const limiteSolicitado = normalizarEntero(req.query?.limit, 150);
+  const limiteFinal = limiteSolicitado > 0 ? Math.min(limiteSolicitado, 500) : 150;
+  console.log(`⏱ [GET /api/control-tiempos] Consultando hasta ${limiteFinal} registros...`);
   try {
     const [rows] = await conTimeout(
       pool.query(
         `SELECT id, fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2,
                 hora_inicio_2, hora_fin_2, horas_porcentaje, horas_por_proceso, total_horas, fecha_creacion
-         FROM control_tiempos ORDER BY id DESC`
+         FROM control_tiempos ORDER BY id DESC LIMIT ?`,
+        [limiteFinal]
       ),
       15000,
       'Timeout al consultar control de tiempos.'
@@ -1705,14 +1760,14 @@ app.get('/api/drive/archivo/:id', exigirSesionEnBase, async (req, res) => {
 
   try {
     const drive = crearClienteDrive();
-    const meta = await conTimeout(
+    await conTimeout(
       drive.files.get({
         fileId,
-        fields: 'name, mimeType',
+        fields: 'id',
         supportsAllDrives: true,
       }),
       12000,
-      'Timeout al leer metadatos del archivo en Drive.'
+      'Timeout al verificar archivo en Drive.'
     );
 
     const streamResp = await conTimeout(
