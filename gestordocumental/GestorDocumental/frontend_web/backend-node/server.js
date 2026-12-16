@@ -6,6 +6,7 @@ const dns = require('dns').promises;
 const path = require('path');
 const fs = require('fs');
 const { google } = require('googleapis');
+const bcrypt = require('bcrypt');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -22,6 +23,7 @@ const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
 const NOMBRE_COOKIE_SESION = 'gd_session';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update(`${CORREO_ADMIN_DESTINO}|${process.env.DB_PASSWORD || 'gd_secret_key'}`).digest('hex');
 const ROLES_VALIDOS = new Set(['administrador', 'usuario', 'lector']);
+const BCRYPT_ROUNDS = 10;
 
 const SOLICITUDES_PENDIENTES = new Map();
 
@@ -86,6 +88,27 @@ const pool = mysql.createPool({
   connectTimeout: 15000,
   ssl: usarSsl ? { rejectUnauthorized: false } : undefined,
 });
+
+function censurarValor() {
+  return '***';
+}
+
+function esHashBcrypt(valor) {
+  return typeof valor === 'string' && /^\$2[aby]\$\d{2}\$/.test(valor);
+}
+
+async function hashearClaveParaBase(claveTextoPlano) {
+  return bcrypt.hash(String(claveTextoPlano), BCRYPT_ROUNDS);
+}
+
+async function verificarClaveContraBase(claveIngresada, claveGuardada) {
+  if (!claveIngresada || !claveGuardada) return false;
+  const guardadaStr = String(claveGuardada);
+  if (esHashBcrypt(guardadaStr)) {
+    return bcrypt.compare(String(claveIngresada), guardadaStr);
+  }
+  return String(claveIngresada) === guardadaStr;
+}
 
 function parsearCookies(req) {
   const header = req.headers?.cookie || '';
@@ -397,7 +420,7 @@ app.get('/api/health', async (req, res) => {
     return res.status(200).json({
       status: 'ok',
       db: 'conectada',
-      database: process.env.DB_NAME || 'db_gestor_documental',
+      database: censurarValor(),
       ssl: usarSsl,
     });
   } catch (err) {
@@ -405,12 +428,12 @@ app.get('/api/health', async (req, res) => {
     return res.status(500).json({
       status: 'error',
       db: 'desconectada',
-      mensaje: err.message,
+      mensaje: 'Error de conexión con la base de datos.',
     });
   }
 });
 
-// Endpoint de sesión verificada contra MySQL
+// Endpoint de sesión verificada contra MySQL (datos sensibles censurados)
 app.get('/api/auth/sesion', async (req, res) => {
   try {
     const sesion = await obtenerSesionDesdeBase(req);
@@ -418,16 +441,17 @@ app.get('/api/auth/sesion', async (req, res) => {
       limpiarCookieSesion(req, res);
       return res.status(401).json({
         autenticado: false,
-        usuario: null,
-        rol: null,
+        usuario: censurarValor(),
+        rol: censurarValor(),
       });
     }
 
     return res.status(200).json({
       autenticado: true,
-      usuario: sesion.usuario,
-      correo: sesion.correo,
-      rol: sesion.rol,
+      usuario: censurarValor(),
+      correo: censurarValor(),
+      rol: censurarValor(),
+      contrasena: censurarValor(),
       activo: sesion.activo,
       debeCambiarClave: sesion.debeCambiarClave,
     });
@@ -435,8 +459,8 @@ app.get('/api/auth/sesion', async (req, res) => {
     console.error('❌ [GET /api/auth/sesion] Error:', err.message);
     return res.status(500).json({
       autenticado: false,
-      usuario: null,
-      rol: null,
+      usuario: censurarValor(),
+      rol: censurarValor(),
     });
   }
 });
@@ -449,24 +473,45 @@ app.post('/api/auth/logout', (req, res) => {
   });
 });
 
-// 0. CRUD de usuarios desde MySQL para el panel de administración
-app.get('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
-  console.log('👥 [GET /api/usuarios] Consultando usuarios en MySQL...');
+// 0. Usuarios: solo devuelve el usuario de la sesión activa y censura datos sensibles en respuesta
+app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
+  console.log('👥 [GET /api/usuarios] Consultando usuario de sesión activa en MySQL...');
   try {
     const [rows] = await conTimeout(
       pool.query(
-        'SELECT id, usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave, fecha_creacion FROM usuarios ORDER BY id ASC'
+        'SELECT id, usuario_cedula, correo, rol, activo, debe_cambiar_clave, fecha_creacion FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
+        [req.sesion.usuario]
       ),
       12000,
-      'Timeout al consultar usuarios en MySQL.'
+      'Timeout al consultar usuario en MySQL.'
     );
-    console.log(`✔ [GET /api/usuarios] Devueltos ${rows.length} usuarios.`);
-    return res.status(200).json(rows);
+
+    if (!rows.length) {
+      return res.status(404).json({
+        status: 'error',
+        mensaje: 'Usuario no encontrado.',
+      });
+    }
+
+    const fila = rows[0];
+    const registroCensurado = {
+      id: Number(fila.id),
+      usuario_cedula: censurarValor(),
+      correo: censurarValor(),
+      contrasena: censurarValor(),
+      rol: censurarValor(),
+      activo: Number(fila.activo),
+      debe_cambiar_clave: Number(fila.debe_cambiar_clave),
+      fecha_creacion: fila.fecha_creacion,
+    };
+
+    console.log('✔ [GET /api/usuarios] Devuelto registro censurado del usuario en sesión.');
+    return res.status(200).json([registroCensurado]);
   } catch (err) {
-    console.error('❌ [GET /api/usuarios] Error al consultar usuarios:', err);
+    console.error('❌ [GET /api/usuarios] Error al consultar usuario:', err);
     return res.status(500).json({
       status: 'error',
-      mensaje: 'Error o lentitud al consultar usuarios en MySQL.',
+      mensaje: 'Error o lentitud al consultar usuario en MySQL.',
     });
   }
 });
@@ -478,7 +523,7 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
   const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
 
-  console.log(`➕ [POST /api/usuarios] Creando usuario -> "${usuarioCedula}", rol: "${rol}"`);
+  console.log('➕ [POST /api/usuarios] Creando usuario -> datos censurados en log');
 
   if (!usuarioCedula || !contrasena || !ROLES_VALIDOS.has(rol)) {
     return res.status(400).json({
@@ -489,21 +534,24 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
 
   try {
     const correoFinal = correo || `${usuarioCedula.toLowerCase().replace(/\s+/g, '')}@gestor.local`;
+    const hashClave = await hashearClaveParaBase(contrasena);
+
     const [result] = await conTimeout(
       pool.query(
         'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave) VALUES (?, ?, ?, ?, ?, 0)',
-        [usuarioCedula, correoFinal, contrasena, rol, activo]
+        [usuarioCedula, correoFinal, hashClave, rol, activo]
       ),
       12000,
       'Timeout al crear usuario en MySQL.'
     );
-    console.log(`✔ [POST /api/usuarios] Usuario "${usuarioCedula}" creado con ID ${result.insertId}.`);
+    console.log(`✔ [POST /api/usuarios] Usuario creado con ID ${result.insertId} y clave hasheada.`);
     return res.status(201).json({
       status: 'success',
       id: result.insertId,
-      usuario_cedula: usuarioCedula,
-      correo: correoFinal,
-      rol,
+      usuario_cedula: censurarValor(),
+      correo: censurarValor(),
+      contrasena: censurarValor(),
+      rol: censurarValor(),
       activo,
     });
   } catch (err) {
@@ -523,7 +571,7 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
   const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
 
-  console.log(`🔑 [ADMIN CAMBIO CLAVE / USUARIO] ID: ${id} | Usuario: "${usuarioCedula}" -> Enviando a MySQL...`);
+  console.log(`🔑 [ADMIN CAMBIO CLAVE / USUARIO] ID: ${id} -> Enviando a MySQL...`);
 
   if (!id || !usuarioCedula || !ROLES_VALIDOS.has(rol)) {
     console.log(`❌ [PUT /api/usuarios/${id}] Fallo: ID, nombre de usuario o rol inválido.`);
@@ -534,17 +582,13 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
   }
 
   try {
-    const correoFinal = correo || `${usuarioCedula.toLowerCase().replace(/\s+/g, '')}@gestor.local`;
-    const [result] = await conTimeout(
-      pool.query(
-        'UPDATE usuarios SET usuario_cedula = ?, correo = ?, contrasena = ?, rol = ?, activo = ? WHERE id = ?',
-        [usuarioCedula, correoFinal, contrasena, rol, activo, id]
-      ),
+    const [actualRows] = await conTimeout(
+      pool.query('SELECT correo, contrasena FROM usuarios WHERE id = ? LIMIT 1', [id]),
       12000,
-      'Timeout al actualizar usuario en MySQL.'
+      'Timeout al consultar usuario actual en MySQL.'
     );
 
-    if (!result || result.affectedRows === 0) {
+    if (!actualRows.length) {
       console.log(`⚠ [PUT /api/usuarios/${id}] No se encontró ningún registro en MySQL con ID ${id}.`);
       return res.status(404).json({
         status: 'error',
@@ -552,7 +596,28 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
       });
     }
 
-    console.log(`✔ [PUT /api/usuarios/${id}] Contraseña y datos enviados y guardados en MySQL para "${usuarioCedula}".`);
+    const correoFinal = correo || actualRows[0].correo || `${usuarioCedula.toLowerCase().replace(/\s+/g, '')}@gestor.local`;
+    const claveParaGuardar = contrasena
+      ? (esHashBcrypt(contrasena) ? contrasena : await hashearClaveParaBase(contrasena))
+      : actualRows[0].contrasena;
+
+    const [result] = await conTimeout(
+      pool.query(
+        'UPDATE usuarios SET usuario_cedula = ?, correo = ?, contrasena = ?, rol = ?, activo = ? WHERE id = ?',
+        [usuarioCedula, correoFinal, claveParaGuardar, rol, activo, id]
+      ),
+      12000,
+      'Timeout al actualizar usuario en MySQL.'
+    );
+
+    if (!result || result.affectedRows === 0) {
+      return res.status(404).json({
+        status: 'error',
+        mensaje: `No se encontró el usuario con ID ${id} en MySQL.`,
+      });
+    }
+
+    console.log(`✔ [PUT /api/usuarios/${id}] Datos y clave hasheada guardados en MySQL.`);
     return res.status(200).json({
       status: 'success',
       mensaje: 'Usuario y contraseña actualizados en MySQL correctamente.',
@@ -612,7 +677,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
   limpiarSolicitudesVencidas();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
-  console.log(`📩 [REGISTRO] Solicitud recibida -> correo: "${correo}", rol: "${rol}"`);
+  console.log(`📩 [REGISTRO] Solicitud recibida -> rol: ${censurarValor()}`);
 
   if (!correo || !['administrador', 'usuario', 'lector'].includes(rol)) {
     console.log('⚠ [REGISTRO] Solicitud rechazada: datos inválidos.');
@@ -625,7 +690,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
   try {
     const verificacion = await verificarCorreoExistente(correo);
     if (!verificacion.existe) {
-      console.log(`❌ [REGISTRO] Correo no válido al solicitar: "${correo}" (${verificacion.motivo}).`);
+      console.log(`❌ [REGISTRO] Correo no válido al solicitar (${verificacion.motivo}).`);
       return res.status(400).json({
         status: 'error',
         mensaje: `Correo no válido (${verificacion.motivo}). Corrígelo antes de solicitar acceso.`,
@@ -638,7 +703,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
       'Timeout al consultar correo en MySQL.'
     );
     if (existeRows[0].total > 0) {
-      console.log(`⚠ [REGISTRO] Correo ya registrado en MySQL: ${correo}`);
+      console.log('⚠ [REGISTRO] Correo ya registrado en MySQL.');
       return res.status(409).json({
         status: 'error',
         mensaje: 'Ya existe un usuario registrado con ese correo electrónico.',
@@ -694,13 +759,15 @@ app.post('/api/usuarios/registro', async (req, res) => {
       });
     });
 
-    console.log(`✔ [REGISTRO] Correo válido. Solicitud pendiente creada (${correo} -> ${usuarioGenerado} / ${rol})`);
+    console.log('✔ [REGISTRO] Solicitud pendiente creada (datos censurados).');
 
     return res.status(200).json({
       status: 'pending',
       token,
-      usuarioAsignado: usuarioGenerado,
-      contrasenaTemporal,
+      usuarioAsignado: censurarValor(),
+      contrasenaTemporal: censurarValor(),
+      rol: censurarValor(),
+      correo: censurarValor(),
       enlaceAprobacion,
       correoAdminEnviado: true,
       mensaje: 'Solicitud registrada para aprobación.',
@@ -714,12 +781,12 @@ app.post('/api/usuarios/registro', async (req, res) => {
   }
 });
 
-// 2. Consultar solicitud pendiente por token
+// 2. Consultar solicitud pendiente por token (censurando datos sensibles)
 app.get('/api/usuarios/solicitud', (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.query?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
-  console.log(`🔍 [SOLICITUD] Consulta de token: ${token || '(vacío)'} -> ${solicitud ? 'ENCONTRADA' : 'NO ENCONTRADA'}`);
+  console.log(`🔍 [SOLICITUD] Consulta de token -> ${solicitud ? 'ENCONTRADA' : 'NO ENCONTRADA'}`);
 
   if (!solicitud) {
     return res.status(404).json({
@@ -728,15 +795,13 @@ app.get('/api/usuarios/solicitud', (req, res) => {
     });
   }
 
-  const usuarioAsignado = solicitud.usuarioAsignado || generarUsuarioDesdeCorreo(solicitud.correo);
-
   return res.status(200).json({
     status: 'success',
     estado: solicitud.estado || 'pendiente_aprobacion',
-    correo: solicitud.correo,
-    rol: solicitud.rol,
-    usuarioAsignado,
-    contrasenaTemporal: solicitud.contrasenaTemporal,
+    correo: censurarValor(),
+    rol: censurarValor(),
+    usuarioAsignado: censurarValor(),
+    contrasenaTemporal: censurarValor(),
     enlaceActivacion: solicitud.enlaceActivacion || '',
   });
 });
@@ -748,7 +813,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
   const usuarioAsignado =
     String(req.body?.usuario || solicitud?.usuarioAsignado || (solicitud ? generarUsuarioDesdeCorreo(solicitud.correo) : '')).trim();
-  console.log(`✅ [APROBAR] Intento de aprobación -> usuario: "${usuarioAsignado}", token: ${token || '(vacío)'}`);
+  console.log('✅ [APROBAR] Intento de aprobación de solicitud.');
 
   if (!solicitud) {
     console.log('⚠ [APROBAR] Token inválido o ya procesado.');
@@ -774,7 +839,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
     );
     if (correoRows[0].total > 0) {
       SOLICITUDES_PENDIENTES.delete(token);
-      console.log(`⚠ [APROBAR] Correo ya existe en MySQL: ${solicitud.correo}`);
+      console.log('⚠ [APROBAR] Correo ya existe en MySQL.');
       return res.status(409).json({
         status: 'error',
         mensaje: 'Ese correo ya fue registrado en MySQL.',
@@ -787,7 +852,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       'Timeout al verificar usuario en MySQL.'
     );
     if (userRows[0].total > 0) {
-      console.log(`⚠ [APROBAR] Nombre de usuario ya en uso: ${usuarioAsignado}`);
+      console.log('⚠ [APROBAR] Nombre de usuario ya en uso.');
       return res.status(409).json({
         status: 'error',
         mensaje: 'Ese nombre de usuario ya está en uso. Elige otro.',
@@ -839,14 +904,14 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       });
     });
 
-    console.log(`⏳ [APROBAR] Solicitud aprobada para "${solicitud.correo}" (${usuarioAsignado}). Enlace listo: ${enlaceActivacion}`);
+    console.log('⏳ [APROBAR] Solicitud aprobada. Enlace listo.');
 
     return res.status(200).json({
       status: 'success',
-      usuario: usuarioAsignado,
-      contrasenaTemporal: solicitud.contrasenaTemporal,
-      correo: solicitud.correo,
-      rol: solicitud.rol,
+      usuario: censurarValor(),
+      contrasenaTemporal: censurarValor(),
+      correo: censurarValor(),
+      rol: censurarValor(),
       tokenActivacion,
       enlaceActivacion,
       mensaje: 'Solicitud aprobada. Se guardará en MySQL cuando se abra el enlace de activación.',
@@ -860,12 +925,12 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
   }
 });
 
-// 3b. Activar usuario en MySQL cuando se abre el enlace de activación
+// 3b. Activar usuario en MySQL cuando se abre el enlace de activación (guardando clave hasheada)
 app.post('/api/usuarios/activar', async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
-  console.log(`🔗 [ACTIVAR] Intento de activación con token: ${token || '(vacío)'}`);
+  console.log('🔗 [ACTIVAR] Intento de activación de cuenta.');
 
   if (!solicitud || solicitud.estado !== 'esperando_activacion') {
     console.log('⚠ [ACTIVAR] Enlace inválido, vencido o ya activado.');
@@ -885,31 +950,33 @@ app.post('/api/usuarios/activar', async (req, res) => {
       SOLICITUDES_PENDIENTES.delete(token);
       return res.status(200).json({
         status: 'success',
-        usuario: solicitud.usuarioAsignado,
-        correo: solicitud.correo,
-        rol: solicitud.rol,
+        usuario: censurarValor(),
+        correo: censurarValor(),
+        rol: censurarValor(),
         debeCambiarClave: true,
         mensaje: 'Cuenta ya activa en MySQL.',
       });
     }
 
+    const hashTemporal = await hashearClaveParaBase(solicitud.contrasenaTemporal);
+
     await conTimeout(
       pool.query(
         'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave) VALUES (?, ?, ?, ?, 1, 1)',
-        [solicitud.usuarioAsignado, solicitud.correo, solicitud.contrasenaTemporal, solicitud.rol]
+        [solicitud.usuarioAsignado, solicitud.correo, hashTemporal, solicitud.rol]
       ),
       12000,
       'Timeout al activar usuario en MySQL.'
     );
 
     SOLICITUDES_PENDIENTES.delete(token);
-    console.log(`✔ [ACTIVAR] Usuario "${solicitud.usuarioAsignado}" (${solicitud.correo}, rol: ${solicitud.rol}) guardado en MySQL tras abrir el enlace.`);
+    console.log('✔ [ACTIVAR] Usuario guardado en MySQL con clave hasheada.');
 
     return res.status(200).json({
       status: 'success',
-      usuario: solicitud.usuarioAsignado,
-      correo: solicitud.correo,
-      rol: solicitud.rol,
+      usuario: censurarValor(),
+      correo: censurarValor(),
+      rol: censurarValor(),
       debeCambiarClave: true,
       mensaje: 'Cuenta activada y guardada en MySQL correctamente.',
     });
@@ -922,11 +989,11 @@ app.post('/api/usuarios/activar', async (req, res) => {
   }
 });
 
-// 4. Login de usuario
+// 4. Login de usuario (compara contra hash bcrypt y censura datos sensibles en respuesta)
 async function manejarLogin(req, res) {
   const usuarioIngresado = String(req.body?.usuario || '').trim();
   const contrasenaIngresada = String(req.body?.contrasena || '').trim();
-  console.log(`🔐 [LOGIN] Intento de inicio de sesión -> usuario/correo: "${usuarioIngresado}"`);
+  console.log('🔐 [LOGIN] Intento de inicio de sesión.');
 
   if (!usuarioIngresado || !contrasenaIngresada) {
     console.log('⚠ [LOGIN] Campos vacíos.');
@@ -940,15 +1007,16 @@ async function manejarLogin(req, res) {
   try {
     const [rows] = await conTimeout(
       pool.query(
-        'SELECT usuario_cedula, correo, rol, activo, debe_cambiar_clave FROM usuarios WHERE (usuario_cedula = ? OR LOWER(correo) = LOWER(?)) AND contrasena = ? LIMIT 1',
-        [usuarioIngresado, usuarioIngresado, contrasenaIngresada]
+        'SELECT usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave FROM usuarios WHERE usuario_cedula = ? OR LOWER(correo) = LOWER(?) LIMIT 1',
+        [usuarioIngresado, usuarioIngresado]
       ),
       12000,
       'Timeout al validar credenciales en MySQL.'
     );
 
-    if (!rows.length) {
-      console.log(`❌ [LOGIN] Credenciales inválidas para "${usuarioIngresado}".`);
+    const userRow = rows[0];
+    if (!userRow) {
+      console.log('❌ [LOGIN] Credenciales inválidas.');
       return res.status(401).json({
         status: 'error',
         motivo: 'credenciales',
@@ -956,10 +1024,28 @@ async function manejarLogin(req, res) {
       });
     }
 
-    const userRow = rows[0];
+    const claveValida = await verificarClaveContraBase(contrasenaIngresada, userRow.contrasena);
+    if (!claveValida) {
+      console.log('❌ [LOGIN] Credenciales inválidas.');
+      return res.status(401).json({
+        status: 'error',
+        motivo: 'credenciales',
+        mensaje: 'Credenciales incorrectas.',
+      });
+    }
+
+    if (!esHashBcrypt(userRow.contrasena)) {
+      const hashMigrado = await hashearClaveParaBase(contrasenaIngresada);
+      await conTimeout(
+        pool.query('UPDATE usuarios SET contrasena = ? WHERE usuario_cedula = ?', [hashMigrado, userRow.usuario_cedula]),
+        10000,
+        'Timeout al actualizar clave a hash en MySQL.'
+      );
+    }
+
     const rolLimpio = String(userRow.rol || '').trim().toLowerCase();
     if (Number(userRow.activo) !== 1 || !ROLES_VALIDOS.has(rolLimpio)) {
-      console.log(`⚠ [LOGIN] Usuario inactivo o sin rol válido: ${userRow.usuario_cedula}`);
+      console.log('⚠ [LOGIN] Usuario inactivo o sin rol válido.');
       return res.status(403).json({
         status: 'error',
         motivo: 'inactivo',
@@ -970,13 +1056,14 @@ async function manejarLogin(req, res) {
 
     establecerCookieSesion(req, res, { ...userRow, rol: rolLimpio });
 
-    console.log(`✔ [LOGIN] Acceso concedido a "${userRow.usuario_cedula}" (rol: ${rolLimpio})`);
+    console.log('✔ [LOGIN] Acceso concedido a usuario censurado.');
     return res.status(200).json({
       status: 'success',
       autenticado: true,
-      usuario: userRow.usuario_cedula,
-      correo: userRow.correo,
-      rol: rolLimpio,
+      usuario: censurarValor(),
+      correo: censurarValor(),
+      rol: censurarValor(),
+      contrasena: censurarValor(),
       activo: Number(userRow.activo),
       debeCambiarClave: Number(userRow.debe_cambiar_clave) === 1,
     });
@@ -993,12 +1080,12 @@ async function manejarLogin(req, res) {
 app.post('/api/usuarios/login', manejarLogin);
 app.post('/api/login', manejarLogin);
 
-// 5. Cambiar contraseña
+// 5. Cambiar contraseña (verifica contra hash y guarda nuevo hash en MySQL)
 app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase, async (req, res) => {
   const usuario = String(req.body?.usuario || req.sesion?.usuario || '').trim();
   const claveActual = String(req.body?.claveActual || '').trim();
   const nuevaClave = String(req.body?.nuevaClave || '').trim();
-  console.log(`🔑 [CAMBIAR-CLAVE] Solicitud para usuario: "${usuario}"`);
+  console.log('🔑 [CAMBIAR-CLAVE] Solicitud recibida.');
 
   if (!usuario || !claveActual || nuevaClave.length < 4) {
     console.log('⚠ [CAMBIAR-CLAVE] Datos incompletos o clave muy corta.');
@@ -1010,29 +1097,39 @@ app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase, async (req, res) => 
 
   try {
     const [rows] = await conTimeout(
-      pool.query('SELECT id FROM usuarios WHERE usuario_cedula = ? AND contrasena = ? AND activo = 1 LIMIT 1', [
+      pool.query('SELECT id, contrasena FROM usuarios WHERE usuario_cedula = ? AND activo = 1 LIMIT 1', [
         usuario,
-        claveActual,
       ]),
       12000,
       'Timeout al verificar contraseña actual.'
     );
 
     if (!rows.length) {
-      console.log(`❌ [CAMBIAR-CLAVE] Clave actual incorrecta para "${usuario}".`);
+      console.log('❌ [CAMBIAR-CLAVE] Usuario no encontrado o inactivo.');
       return res.status(401).json({
         status: 'error',
         mensaje: 'La contraseña actual no es correcta.',
       });
     }
 
+    const claveActualValida = await verificarClaveContraBase(claveActual, rows[0].contrasena);
+    if (!claveActualValida) {
+      console.log('❌ [CAMBIAR-CLAVE] Clave actual incorrecta.');
+      return res.status(401).json({
+        status: 'error',
+        mensaje: 'La contraseña actual no es correcta.',
+      });
+    }
+
+    const nuevaClaveHasheada = await hashearClaveParaBase(nuevaClave);
+
     await conTimeout(
-      pool.query('UPDATE usuarios SET contrasena = ?, debe_cambiar_clave = 0 WHERE id = ?', [nuevaClave, rows[0].id]),
+      pool.query('UPDATE usuarios SET contrasena = ?, debe_cambiar_clave = 0 WHERE id = ?', [nuevaClaveHasheada, rows[0].id]),
       12000,
       'Timeout al actualizar contraseña en MySQL.'
     );
 
-    console.log(`✔ [CAMBIAR-CLAVE] Contraseña actualizada en MySQL para "${usuario}".`);
+    console.log('✔ [CAMBIAR-CLAVE] Contraseña hasheada actualizada en MySQL.');
     return res.status(200).json({
       status: 'success',
       mensaje: 'Contraseña actualizada correctamente.',
@@ -1072,7 +1169,7 @@ app.get('/api/clientes', exigirSesionEnBase, async (req, res) => {
       codigoEmpresa: r.codigo_empresa || '',
       areaEmpresa: r.area_empresa || '',
       archivo: r.archivo || '',
-      driveUrl: r.drive_url || '',
+      driveUrl: censurarValor(),
       usuarioIndexo: r.usuario_indexo || '',
       usuario_indexo: r.usuario_indexo || '',
     }));
@@ -1486,7 +1583,7 @@ app.delete('/api/control-tiempos/:id', exigirSesionEnBase, exigirRol(['administr
   }
 });
 
-// 8. Google Drive (carpetas y PDFs desde el servidor)
+// 8. Google Drive (carpetas y PDFs censurando IDs y nombres sensibles)
 async function listarTodosLosArchivosDrive(drive, q, fields) {
   const todos = [];
   let pageToken = undefined;
@@ -1532,10 +1629,18 @@ function normalizarArchivosDrive(rawFiles) {
   });
 }
 
-app.get('/api/drive/listar', async (req, res) => {
-  const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO)
-    .trim()
-    .replace(/'/g, "\\'");
+function censurarListaDrive(archivos) {
+  return (archivos || []).map((f, idx) => ({
+    ref: `item_${idx + 1}`,
+    id: censurarValor(),
+    name: censurarValor(),
+    carpeta: censurarValor(),
+    mimeType: f.mimeType,
+  }));
+}
+
+app.get('/api/drive/listar', exigirSesionEnBase, async (req, res) => {
+  const folderId = CARPETA_DRIVE_POR_DEFECTO.trim().replace(/'/g, "\\'");
 
   try {
     const drive = crearClienteDrive();
@@ -1549,21 +1654,21 @@ app.get('/api/drive/listar', async (req, res) => {
 
     return res.status(200).json({
       status: 'success',
-      files: normalizarArchivosDrive(rawFiles),
+      carpeta: censurarValor(),
+      files: censurarListaDrive(normalizarArchivosDrive(rawFiles)),
     });
   } catch (err) {
     console.error('❌ [GET /api/drive/listar] Error:', err.message);
     return res.status(500).json({
       status: 'error',
+      carpeta: censurarValor(),
       mensaje: 'No se pudieron listar los elementos de Google Drive a tiempo.',
     });
   }
 });
 
-app.get('/api/drive/pdfs', async (req, res) => {
-  const folderId = String(req.query?.folderId || CARPETA_DRIVE_POR_DEFECTO)
-    .trim()
-    .replace(/'/g, "\\'");
+app.get('/api/drive/pdfs', exigirSesionEnBase, async (req, res) => {
+  const folderId = CARPETA_DRIVE_POR_DEFECTO.trim().replace(/'/g, "\\'");
 
   try {
     const drive = crearClienteDrive();
@@ -1575,24 +1680,28 @@ app.get('/api/drive/pdfs', async (req, res) => {
       'files(id, name, mimeType, shortcutDetails)'
     );
 
-    const files = normalizarArchivosDrive(rawFiles).filter(
-      (f) => f.mimeType !== 'application/vnd.google-apps.folder'
+    const files = censurarListaDrive(
+      normalizarArchivosDrive(rawFiles).filter(
+        (f) => f.mimeType !== 'application/vnd.google-apps.folder'
+      )
     );
 
     return res.status(200).json({
       status: 'success',
+      carpeta: censurarValor(),
       files,
     });
   } catch (err) {
     console.error('❌ [GET /api/drive/pdfs] Error:', err.message);
     return res.status(500).json({
       status: 'error',
+      carpeta: censurarValor(),
       mensaje: 'No se pudieron obtener los PDFs de la carpeta a tiempo.',
     });
   }
 });
 
-app.get('/api/drive/archivo/:id', async (req, res) => {
+app.get('/api/drive/archivo/:id', exigirSesionEnBase, async (req, res) => {
   const fileId = String(req.params?.id || '').trim();
 
   if (!fileId) {
@@ -1627,9 +1736,9 @@ app.get('/api/drive/archivo/:id', async (req, res) => {
       'Timeout al abrir stream del PDF en Drive.'
     );
 
-    const nombreArchivo = (meta.data?.name || `${fileId}.pdf`).replace(/"/g, '');
+    const nombreSeguro = `documento_${crypto.randomBytes(3).toString('hex')}.pdf`;
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="${nombreArchivo}"`);
+    res.setHeader('Content-Disposition', `inline; filename="${nombreSeguro}"`);
 
     streamResp.data.on('error', (streamErr) => {
       console.error('❌ [GET /api/drive/archivo] Error en stream:', streamErr.message);
@@ -1667,7 +1776,7 @@ process.on('uncaughtException', (err) => {
 if (require.main === module) {
   const server = app.listen(PORT, () => {
     console.log(`Servidor corriendo en http://localhost:${PORT}`);
-    console.log(`Base configurada: ${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || 3306}/${process.env.DB_NAME || 'db_gestor_documental'} | SSL: ${usarSsl}`);
+    console.log(`Base configurada en ${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || 3306} | SSL: ${usarSsl}`);
   });
   server.requestTimeout = 90000;
   server.headersTimeout = 95000;
