@@ -1169,7 +1169,7 @@ app.get('/api/clientes', exigirSesionEnBase, async (req, res) => {
       codigoEmpresa: r.codigo_empresa || '',
       areaEmpresa: r.area_empresa || '',
       archivo: r.archivo || '',
-      driveUrl: censurarValor(),
+      driveUrl: r.drive_url || '',
       usuarioIndexo: r.usuario_indexo || '',
       usuario_indexo: r.usuario_indexo || '',
     }));
@@ -1583,7 +1583,7 @@ app.delete('/api/control-tiempos/:id', exigirSesionEnBase, exigirRol(['administr
   }
 });
 
-// 8. Google Drive (carpetas y PDFs censurando IDs y nombres sensibles)
+// 8. Google Drive (nombres y IDs reales para la vista; censura solo por detrás en logs/datos sensibles)
 async function listarTodosLosArchivosDrive(drive, q, fields) {
   const todos = [];
   let pageToken = undefined;
@@ -1629,16 +1629,6 @@ function normalizarArchivosDrive(rawFiles) {
   });
 }
 
-function censurarListaDrive(archivos) {
-  return (archivos || []).map((f, idx) => ({
-    ref: `item_${idx + 1}`,
-    id: censurarValor(),
-    name: censurarValor(),
-    carpeta: censurarValor(),
-    mimeType: f.mimeType,
-  }));
-}
-
 app.get('/api/drive/listar', exigirSesionEnBase, async (req, res) => {
   const folderId = CARPETA_DRIVE_POR_DEFECTO.trim().replace(/'/g, "\\'");
 
@@ -1652,10 +1642,12 @@ app.get('/api/drive/listar', exigirSesionEnBase, async (req, res) => {
       'files(id, name, mimeType, shortcutDetails)'
     );
 
+    console.log(`✔ [GET /api/drive/listar] Listados ${rawFiles.length} elementos (carpeta/ID protegidos por detrás).`);
+
     return res.status(200).json({
       status: 'success',
       carpeta: censurarValor(),
-      files: censurarListaDrive(normalizarArchivosDrive(rawFiles)),
+      files: normalizarArchivosDrive(rawFiles),
     });
   } catch (err) {
     console.error('❌ [GET /api/drive/listar] Error:', err.message);
@@ -1680,11 +1672,11 @@ app.get('/api/drive/pdfs', exigirSesionEnBase, async (req, res) => {
       'files(id, name, mimeType, shortcutDetails)'
     );
 
-    const files = censurarListaDrive(
-      normalizarArchivosDrive(rawFiles).filter(
-        (f) => f.mimeType !== 'application/vnd.google-apps.folder'
-      )
+    const files = normalizarArchivosDrive(rawFiles).filter(
+      (f) => f.mimeType !== 'application/vnd.google-apps.folder'
     );
+
+    console.log(`✔ [GET /api/drive/pdfs] Devueltos ${files.length} PDFs (carpeta/ID protegidos por detrás).`);
 
     return res.status(200).json({
       status: 'success',
