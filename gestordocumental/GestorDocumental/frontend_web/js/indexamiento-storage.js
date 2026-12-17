@@ -22,24 +22,28 @@ window.IndexamientoStorage = (() => {
     }
 
     function obtenerSesionActual() {
-        const sc = window.seguridadCentral;
+        const sc = window.seguridadCentral || window.SeguridadCentral;
         if (sc) {
             if (typeof sc.tieneSesionValida === "function" && !sc.tieneSesionValida()) {
-                return null;
+                return window.sesionActivaServidor || null;
             }
             if (sc.sesionActual && typeof sc.sesionActual === "object") {
                 return sc.sesionActual;
             }
+            if (typeof sc.obtenerSesion === "function") {
+                const s = sc.obtenerSesion();
+                if (s && typeof s === "object") return s;
+            }
         }
         if (bs && typeof bs.obtenerSesion === "function") {
             const s = bs.obtenerSesion();
-            return s && typeof s === "object" ? s : null;
+            if (s && typeof s === "object") return s;
         }
-        return null;
+        return window.sesionActivaServidor || window.__SESION_ACTIVA__ || null;
     }
 
     async function asegurarSesionCargada() {
-        const sc = window.seguridadCentral;
+        const sc = window.seguridadCentral || window.SeguridadCentral;
         if (sc && typeof sc.esperarSesion === "function") {
             try {
                 await sc.esperarSesion();
@@ -55,14 +59,14 @@ window.IndexamientoStorage = (() => {
 
     function obtenerUsuarioIndexadorActual() {
         const s = obtenerSesionActual();
-        const nombre = s && (s.usuario || s.correo || s.email || s.user || s.nombre);
+        const nombre = s && (s.usuario || s.user || s.correo || s.email || s.nombre);
         return nombre ? String(nombre).trim() : "desconocido";
     }
 
     function obtenerClaveUsuarioActual(rolOverride = null) {
         const s = obtenerSesionActual();
         const base = sanitizarClaveUsuario(
-            s && (s.usuario || s.correo || s.email || s.user || s.nombre)
+            s && (s.usuario || s.user || s.correo || s.email || s.nombre)
         );
         if (base === "invitado") return "invitado";
 
@@ -121,6 +125,20 @@ window.IndexamientoStorage = (() => {
     function guardarDocumentoActivoEnCuarto(nombreDoc, usuarioClave = obtenerClaveUsuarioActual()) {
         if (!nombreDoc) return;
         memoriaTemporal.set(claveDocActivoUsuario(usuarioClave), nombreDoc);
+    }
+
+    function obtenerDocumentoActivoEnCuarto(usuarioClave = obtenerClaveUsuarioActual()) {
+        return memoriaTemporal.get(claveDocActivoUsuario(usuarioClave)) || "";
+    }
+
+    function guardarBorradorInput(inputId, valor, usuarioClave = obtenerClaveUsuarioActual()) {
+        if (!inputId) return;
+        memoriaTemporal.set(claveBorradorInput(inputId, usuarioClave), String(valor ?? ""));
+    }
+
+    function obtenerBorradorInput(inputId, usuarioClave = obtenerClaveUsuarioActual()) {
+        if (!inputId) return "";
+        return memoriaTemporal.get(claveBorradorInput(inputId, usuarioClave)) || "";
     }
 
     async function guardarPdfCuartoUsuario(archivo, usuarioClave = obtenerClaveUsuarioActual()) {
@@ -183,6 +201,11 @@ window.IndexamientoStorage = (() => {
         memoriaTemporal.set(claveSesionArchivos(usuarioClave), copia);
     }
 
+    function obtenerListaArchivosSegura(usuarioClave = obtenerClaveUsuarioActual()) {
+        const lista = memoriaTemporal.get(claveSesionArchivos(usuarioClave));
+        return Array.isArray(lista) ? lista.map((doc) => ({ ...doc })) : [];
+    }
+
     function limpiarTodaMemoria() {
         memoriaTemporal.clear();
     }
@@ -220,12 +243,16 @@ window.IndexamientoStorage = (() => {
         descontarContadorSiCuarto,
         ajustarContadorPorEliminacionReportes,
         guardarDocumentoActivoEnCuarto,
+        obtenerDocumentoActivoEnCuarto,
+        guardarBorradorInput,
+        obtenerBorradorInput,
         guardarPdfCuartoUsuario,
         obtenerUrlPdfCuartoUsuario,
         guardarPdfLoteReporte,
         obtenerUrlPdfLoteReporte,
         acumularDocumentoEnLoteReporte,
         guardarListaArchivosSegura,
+        obtenerListaArchivosSegura,
         limpiarTodaMemoria,
         limpiarDatosUsuario,
         resetearCuentaPorCorreo

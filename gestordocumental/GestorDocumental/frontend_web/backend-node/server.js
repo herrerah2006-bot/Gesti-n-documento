@@ -28,6 +28,7 @@ const BCRYPT_ROUNDS = 10;
 
 const SOLICITUDES_PENDIENTES = new Map();
 const CACHE_SESIONES = new Map();
+const ESTADO_INDEX_POR_USUARIO = new Map();
 let clienteDriveCache = null;
 
 function limpiarSolicitudesVencidas() {
@@ -499,12 +500,71 @@ app.post('/api/auth/logout', (req, res) => {
   const cookies = parsearCookies(req);
   const payload = verificarTokenSesion(cookies[NOMBRE_COOKIE_SESION]);
   if (payload?.usuario) {
-    invalidarCacheSesionUsuario(payload.usuario);
+    const claveUsuario = String(payload.usuario).trim();
+    invalidarCacheSesionUsuario(claveUsuario);
+    ESTADO_INDEX_POR_USUARIO.delete(claveUsuario);
   }
   limpiarCookieSesion(req, res);
   return res.status(200).json({
     status: 'success',
     autenticado: false,
+  });
+});
+
+// Estado temporal de Indexamiento en memoria del servidor por usuario (sin guardar en navegador)
+app.get('/api/indexamiento/estado', exigirSesionEnBase, (req, res) => {
+  const usuario = String(req.sesion?.usuario || '').trim();
+  const actual = ESTADO_INDEX_POR_USUARIO.get(usuario) || {
+    cola: [],
+    documentoActivo: '',
+    borrador: {},
+    actualizadoEn: Date.now(),
+  };
+
+  return res.status(200).json({
+    status: 'success',
+    estado: actual,
+  });
+});
+
+app.put('/api/indexamiento/estado', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), (req, res) => {
+  const usuario = String(req.sesion?.usuario || '').trim();
+  const body = req.body || {};
+
+  const colaLimpia = Array.isArray(body.cola)
+    ? body.cola
+        .map((doc) => ({
+          nombre: String(doc?.nombre || '').trim(),
+          origen: String(doc?.origen || 'local').trim(),
+          driveId: doc?.driveId ? String(doc.driveId).trim() : undefined,
+          url: doc?.url && !String(doc.url).startsWith('blob:') ? String(doc.url).trim() : '',
+        }))
+        .filter((d) => d.nombre)
+    : [];
+
+  const borradorLimpio = body.borrador && typeof body.borrador === 'object' ? body.borrador : {};
+  const documentoActivo = String(body.documentoActivo || '').trim();
+
+  const guardado = {
+    cola: colaLimpia,
+    documentoActivo,
+    borrador: borradorLimpio,
+    actualizadoEn: Date.now(),
+  };
+
+  ESTADO_INDEX_POR_USUARIO.set(usuario, guardado);
+
+  return res.status(200).json({
+    status: 'success',
+    estado: guardado,
+  });
+});
+
+app.delete('/api/indexamiento/estado', exigirSesionEnBase, (req, res) => {
+  const usuario = String(req.sesion?.usuario || '').trim();
+  ESTADO_INDEX_POR_USUARIO.delete(usuario);
+  return res.status(200).json({
+    status: 'success',
   });
 });
 

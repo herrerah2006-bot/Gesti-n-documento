@@ -5,6 +5,8 @@ let indiceDocumentoActivo = 0;
 let ultimoNombreArchivo = "";
 let contadorSiActual = 0;
 let tokenCargaVisor = 0;
+let timerSyncEstadoServidor = null;
+let sincronizandoEstadoServidor = false;
 
 const CLAVE_RESPALDO_PDF_REPORTES = "respaldo_pdf_reportes";
 window.CLAVE_SI_POR_FILA = window.CLAVE_SI_POR_FILA || "si_por_fila";
@@ -12,6 +14,16 @@ const CLAVE_SI_POR_FILA_LOCAL = window.CLAVE_SI_POR_FILA;
 const SELECTOR_CAMPOS_FORM = "#formIndexacion input, #formIndexacion textarea, input[id*='fecha'], input[id*='nro'], input[id*='nombre'], input[id*='observaciones'], input[id*='codigo'], input[id*='area']";
 const st = window.IndexamientoStorage;
 const almacenIndexamientoMemoria = new Map();
+
+function obtenerUrlBaseApiIdx() {
+    if (typeof obtenerUrlBaseBackend === "function") {
+        return String(obtenerUrlBaseBackend() || "").replace(/\/+$/, "");
+    }
+    if (window.CONFIG_API && window.CONFIG_API.BACKEND_URL) {
+        return String(window.CONFIG_API.BACKEND_URL).replace(/\/+$/, "");
+    }
+    return "https://gesti-n-documento.onrender.com";
+}
 
 function leerMemoriaIdx(clave, defecto = null) {
     return almacenIndexamientoMemoria.has(clave) ? almacenIndexamientoMemoria.get(clave) : defecto;
@@ -40,7 +52,7 @@ function obtenerSesionActivaIdx() {
         const s = window.GestorPermisos.obtenerSesion();
         if (s) return s;
     }
-    return window.__SESION_ACTIVA__ || null;
+    return window.sesionActivaServidor || window.__SESION_ACTIVA__ || null;
 }
 
 function normalizarClaveActorSi(actorRaw) {
@@ -54,9 +66,149 @@ function normalizarClaveActorSi(actorRaw) {
 
 function obtenerClaveUsuarioSiActual() {
     if (st && typeof st.obtenerClaveUsuarioActual === "function") {
-        return String(st.obtenerClaveUsuarioActual() || "").trim();
+        const claveSt = String(st.obtenerClaveUsuarioActual() || "").trim();
+        if (claveSt) return claveSt;
     }
-    return "";
+    const sesion = obtenerSesionActivaIdx();
+    const usuarioSesion = String(
+        sesion?.usuario || sesion?.usuario_cedula || sesion?.user || ""
+    ).trim();
+    if (usuarioSesion) return usuarioSesion;
+
+    const headerUsuarioEl = document.getElementById("headerUsuarioTexto");
+    const textoHeader = headerUsuarioEl?.textContent ? String(headerUsuarioEl.textContent).trim() : "";
+    return textoHeader;
+}
+
+function recolectarBorradorFormularioActual() {
+    const borrador = {};
+    document.querySelectorAll(SELECTOR_CAMPOS_FORM).forEach((input) => {
+        if (!input.id || input.id === "fechaProceso") return;
+        borrador[input.id] = String(input.value ?? "");
+    });
+    return borrador;
+}
+
+function construirPayloadEstadoServidor() {
+    const docActivo = obtenerDocumentoActivoEnPantalla();
+    const colaSerializada = (Array.isArray(listaDeArchivos) ? listaDeArchivos : [])
+        .filter((doc) => doc && doc.nombre)
+        .map((doc) => ({
+            nombre: String(doc.nombre).trim(),
+            origen: String(doc.origen || (doc.driveId ? "drive" : "local")).trim(),
+            driveId: doc.driveId ? String(doc.driveId).trim() : undefined,
+            url: doc.url && !String(doc.url).startsWith("blob:") ? String(doc.url).trim() : "",
+        }));
+
+    return {
+        cola: colaSerializada,
+        documentoActivo: docActivo?.nombre ? String(docActivo.nombre).trim() : "",
+        borrador: recolectarBorradorFormularioActual(),
+    };
+}
+
+async function sincronizarEstadoConServidorAhora() {
+    const baseUrl = obtenerUrlBaseApiIdx();
+    if (!baseUrl) return null;
+
+    try {
+        sincronizandoEstadoServidor = true;
+        const payload = construirPayloadEstadoServidor();
+        const resp = await fetch(`${baseUrl}/api/indexamiento/estado`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify(payload),
+        });
+        if (!resp.ok) return null;
+        const data = await resp.json().catch(() => null);
+        return data?.estado || null;
+    } catch (_) {
+        return null;
+    } finally {
+        sincronizandoEstadoServidor = false;
+    }
+}
+
+function programarSincronizacionEstadoServidor(delayMs = 250) {
+    if (timerSyncEstadoServidor) {
+        clearTimeout(timerSyncEstadoServidor);
+    }
+    timerSyncEstadoServidor = setTimeout(() => {
+        timerSyncEstadoServidor = null;
+        sincronizarEstadoConServidorAhora();
+    }, delayMs);
+}
+
+async function obtenerEstadoDesdeServidor() {
+    const baseUrl = obtenerUrlBaseApiIdx();
+    if (!baseUrl) return null;
+
+    try {
+        const resp = await fetch(`${baseUrl}/api/indexamiento/estado`, {
+            method: "GET",
+            credentials: "include",
+        });
+        if (!resp.ok) return null;
+        const data = await resp.json().catch(() => null);
+        return data?.estado || null;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function limpiarEstadoEnServidor() {
+    if (timerSyncEstadoServidor) {
+        clearTimeout(timerSyncEstadoServidor);
+        timerSyncEstadoServidor = null;
+    }
+    const baseUrl = obtenerUrlBaseApiIdx();
+    if (!baseUrl) return false;
+
+    try {
+        const resp = await fetch(`${baseUrl}/api/indexamiento/estado`, {
+            method: "DELETE",
+            credentials: "include",
+        });
+        return resp.ok;
+    } catch (_) {
+        return false;
+    }
+}
+
+async function sincronizarContadorSiDesdeServidor(usuarioClave = obtenerClaveUsuarioSiActual()) {
+    const baseUrl = obtenerUrlBaseApiIdx();
+    const claveObjetivo = normalizarClaveActorSi(usuarioClave).toLowerCase();
+    if (!baseUrl || !claveObjetivo) return;
+
+    try {
+        const resp = await fetch(`${baseUrl}/api/clientes?limit=500`, {
+            method: "GET",
+            credentials: "include",
+        });
+        if (!resp.ok) return;
+        const registros = await resp.json().catch(() => null);
+        if (!Array.isArray(registros)) return;
+
+        const totalUsuario = registros.filter((fila) => {
+            const autor = normalizarClaveActorSi(
+                fila?.usuarioIndexo || fila?.usuario_indexo || ""
+            ).toLowerCase();
+            return autor && autor === claveObjetivo;
+        }).length;
+
+        contadorSiActual = totalUsuario;
+        window.contadorSiActual = totalUsuario;
+        guardarContadorSiPorClave(usuarioClave, totalUsuario);
+
+        const contadorSiEl = document.getElementById("contadorSi");
+        if (contadorSiEl) {
+            contadorSiEl.innerText = String(totalUsuario);
+        }
+        if (typeof window.renderizarContadorSiCuarto === "function") {
+            window.renderizarContadorSiCuarto(usuarioClave);
+        }
+    } catch (_) {}
 }
 
 function leerContadorSiPorClave(claveUsuario) {
@@ -74,7 +226,7 @@ function guardarContadorSiPorClave(claveUsuario, nuevoValor) {
     if (!claveUsuario) return;
     const seguro = Math.max(0, Number(nuevoValor) || 0);
     if (typeof window.guardarContadorSiCuarto === "function") {
-        window.guardarContadorSiCuarto(claveUsuario, seguro);
+        window.guardarContadorSiCuarto(seguro, claveUsuario);
         return;
     }
     guardarMemoriaIdx(`contador_si_cuarto_${claveUsuario}`, seguro);
@@ -389,7 +541,7 @@ function configurarControlesColaDocumentos() {
     }
 }
 
-function borrarTodaLaColaDocumentos() {
+async function borrarTodaLaColaDocumentos() {
     if (!Array.isArray(listaDeArchivos) || listaDeArchivos.length === 0) {
         alert("No hay documentos en la cola para borrar.");
         return;
@@ -415,6 +567,7 @@ function borrarTodaLaColaDocumentos() {
         borrarMemoriaIdx(st.claveDocActivoUsuario(usuarioClaveActual));
     }
 
+    await limpiarEstadoEnServidor();
     actualizarListaDocumentos();
     limpiarVisorCuartoVacio();
 }
@@ -443,6 +596,7 @@ async function eliminarDocumentoDeCola(indice) {
         if (st && typeof st.claveDocActivoUsuario === "function") {
             borrarMemoriaIdx(st.claveDocActivoUsuario(usuarioClaveActual));
         }
+        await limpiarEstadoEnServidor();
         actualizarListaDocumentos();
         limpiarVisorCuartoVacio();
         return;
@@ -459,6 +613,7 @@ async function eliminarDocumentoDeCola(indice) {
         st.guardarDocumentoActivoEnCuarto(docSiguiente.nombre, usuarioClaveActual);
     }
     actualizarListaDocumentos();
+    programarSincronizacionEstadoServidor(100);
 
     if (eraActivo || !document.getElementById("nombreDocumentoVisor")?.innerText) {
         await mostrarEnVisor(docSiguiente);
@@ -472,11 +627,42 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
         window.procesarEventosBorradoReportes();
     }
 
-    const claveArchivos = st && typeof st.claveSesionArchivos === "function"
-        ? st.claveSesionArchivos(usuarioClave)
-        : `archivos_${usuarioClave}`;
-    const archivosGuardados = leerMemoriaIdx(claveArchivos, []);
-    listaDeArchivos = Array.isArray(archivosGuardados) ? [...archivosGuardados] : [];
+    const estadoServidor = await obtenerEstadoDesdeServidor();
+    const baseUrl = obtenerUrlBaseApiIdx();
+
+    const archivosGuardados = st && typeof st.obtenerListaArchivosSegura === "function"
+        ? st.obtenerListaArchivosSegura(usuarioClave)
+        : leerMemoriaIdx(
+            st && typeof st.claveSesionArchivos === "function"
+                ? st.claveSesionArchivos(usuarioClave)
+                : `archivos_${usuarioClave}`,
+            []
+        );
+
+    let candidatosCola = Array.isArray(archivosGuardados) ? [...archivosGuardados] : [];
+
+    if (estadoServidor && Array.isArray(estadoServidor.cola) && estadoServidor.cola.length > 0) {
+        const mapaLocalPorNombre = new Map(
+            candidatosCola.map((d) => [String(d?.nombre || "").trim(), d])
+        );
+        candidatosCola = estadoServidor.cola.map((itemSrv) => {
+            const nombre = String(itemSrv?.nombre || "").trim();
+            const local = mapaLocalPorNombre.get(nombre) || {};
+            let urlResuelta = local.url || itemSrv.url || "";
+            if (!urlResuelta && itemSrv.driveId) {
+                urlResuelta = `${baseUrl}/api/drive/archivo/${encodeURIComponent(itemSrv.driveId)}`;
+            }
+            return {
+                ...local,
+                nombre,
+                origen: itemSrv.origen || local.origen || "local",
+                driveId: itemSrv.driveId || local.driveId,
+                url: urlResuelta,
+            };
+        });
+    }
+
+    listaDeArchivos = candidatosCola;
 
     for (let i = 0; i < listaDeArchivos.length; i++) {
         const doc = listaDeArchivos[i];
@@ -492,24 +678,44 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
 
     window.listaDeArchivos = listaDeArchivos;
 
+    const borradorServidor =
+        estadoServidor && estadoServidor.borrador && typeof estadoServidor.borrador === "object"
+            ? estadoServidor.borrador
+            : {};
+
     document.querySelectorAll(SELECTOR_CAMPOS_FORM).forEach(input => {
         if (!input.id || input.id === "fechaProceso") return;
-        const claveBorrador = st && typeof st.claveBorradorInput === "function"
-            ? st.claveBorradorInput(input.id, usuarioClave)
-            : `borrador_${usuarioClave}_${input.id}`;
-        input.value = leerMemoriaIdx(claveBorrador, "") || "";
+        const valorLocal = st && typeof st.obtenerBorradorInput === "function"
+            ? st.obtenerBorradorInput(input.id, usuarioClave)
+            : leerMemoriaIdx(
+                st && typeof st.claveBorradorInput === "function"
+                    ? st.claveBorradorInput(input.id, usuarioClave)
+                    : `borrador_${usuarioClave}_${input.id}`,
+                ""
+            );
+        const valorSrv = Object.prototype.hasOwnProperty.call(borradorServidor, input.id)
+            ? String(borradorServidor[input.id] ?? "")
+            : "";
+        const valorFinal = valorSrv !== "" ? valorSrv : valorLocal;
+        if (valorFinal !== "") {
+            input.value = valorFinal;
+        }
     });
 
-    ponerFechaActualHoy(true);
-    if (typeof window.renderizarContadorSiCuarto === "function") {
-        window.renderizarContadorSiCuarto(usuarioClave);
-    }
+    ponerFechaActualHoy(false);
+    await sincronizarContadorSiDesdeServidor(usuarioClave);
 
     if (listaDeArchivos.length > 0) {
-        const claveDocActivo = st && typeof st.claveDocActivoUsuario === "function"
-            ? st.claveDocActivoUsuario(usuarioClave)
-            : `doc_activo_${usuarioClave}`;
-        const docActivoNombre = leerMemoriaIdx(claveDocActivo, "");
+        const docActivoNombre =
+            (estadoServidor && estadoServidor.documentoActivo) ||
+            (st && typeof st.obtenerDocumentoActivoEnCuarto === "function"
+                ? st.obtenerDocumentoActivoEnCuarto(usuarioClave)
+                : leerMemoriaIdx(
+                    st && typeof st.claveDocActivoUsuario === "function"
+                        ? st.claveDocActivoUsuario(usuarioClave)
+                        : `doc_activo_${usuarioClave}`,
+                    ""
+                ));
         const idxEncontrado = listaDeArchivos.findIndex(d => d.nombre === docActivoNombre);
         indiceDocumentoActivo = idxEncontrado !== -1 ? idxEncontrado : 0;
         const objetivo = listaDeArchivos[indiceDocumentoActivo];
@@ -617,6 +823,7 @@ async function agregarArchivosALaCola(items, mapearItem) {
             st.guardarListaArchivosSegura(listaDeArchivos, usuarioActual);
         }
         actualizarListaDocumentos();
+        programarSincronizacionEstadoServidor(100);
         await pausaBreve(90);
         if (!esTokenVigente(token)) return;
         await mostrarEnVisor(ultimoDocCargado);
@@ -645,9 +852,7 @@ window.importarDocumentosDesdeDrive = async function (documentosEntrantes) {
         );
     }
 
-    const baseUrl = typeof obtenerUrlBaseBackend === "function"
-        ? obtenerUrlBaseBackend()
-        : "https://gesti-n-documento.onrender.com";
+    const baseUrl = obtenerUrlBaseApiIdx();
 
     await agregarArchivosALaCola(listaEntrante, async (item, usuarioActual) => {
         if (!item) return null;
@@ -683,7 +888,6 @@ window.addEventListener("drive:documentos-importados", (e) => {
 });
 
 document.addEventListener("DOMContentLoaded", async () => {
-    borrarMemoriaIdx("contadorGlobalSi");
     inicializarAvatarInteractivo();
     configurarControlesColaDocumentos();
 
@@ -697,7 +901,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     await cargarCuartoDeUsuario(usuarioInicial);
     await procesarColaEnviosPendientes();
 
-    window.addEventListener("online", () => procesarColaEnviosPendientes());
+    window.addEventListener("online", () => {
+        procesarColaEnviosPendientes();
+        programarSincronizacionEstadoServidor(150);
+    });
     setInterval(() => procesarColaEnviosPendientes(), 8000);
 
     window.addEventListener("reportes:fila-eliminada", (e) => {
@@ -711,6 +918,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             autorIndexador,
             cantidad: qty
         });
+        sincronizarContadorSiDesdeServidor(obtenerClaveUsuarioSiActual());
     });
 
     window.addEventListener("reportes:limpieza-total", (e) => {
@@ -718,6 +926,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (typeof window.limpiarTicketsSiPorLimpiezaTotal === "function") {
             window.limpiarTicketsSiPorLimpiezaTotal(detalle.idsUnicosFila, detalle.borradosPorUsuario);
         }
+        sincronizarContadorSiDesdeServidor(obtenerClaveUsuarioSiActual());
     });
 
     window.addEventListener("seguridad:sesion-actualizada", async () => {
@@ -730,10 +939,12 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (!input.id || input.id === "fechaProceso") return;
         input.addEventListener("input", () => {
             const usuarioActual = obtenerClaveUsuarioSiActual();
-            const claveBorrador = st && typeof st.claveBorradorInput === "function"
-                ? st.claveBorradorInput(input.id, usuarioActual)
-                : `borrador_${usuarioActual}_${input.id}`;
-            guardarMemoriaIdx(claveBorrador, input.value);
+            if (st && typeof st.guardarBorradorInput === "function") {
+                st.guardarBorradorInput(input.id, input.value, usuarioActual);
+            } else {
+                guardarMemoriaIdx(`borrador_${usuarioActual}_${input.id}`, input.value);
+            }
+            programarSincronizacionEstadoServidor(450);
         });
     });
 
@@ -829,6 +1040,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             if (typeof window.incrementarContadorSi === "function") {
                 window.incrementarContadorSi(usuarioClaveActual);
             }
+            await sincronizarContadorSiDesdeServidor(usuarioClaveActual);
 
             const contratosPrev = leerMemoriaIdx("contratos_indexados", []);
             const registrosGuardados = Array.isArray(contratosPrev) ? [...contratosPrev] : [];
@@ -871,6 +1083,7 @@ document.addEventListener("DOMContentLoaded", async () => {
                     st.guardarDocumentoActivoEnCuarto(siguienteDoc.nombre, usuarioClaveActual);
                 }
                 actualizarListaDocumentos();
+                await sincronizarEstadoConServidorAhora();
                 await mostrarEnVisor(siguienteDoc);
             } else {
                 indiceDocumentoActivo = 0;
@@ -878,6 +1091,7 @@ document.addEventListener("DOMContentLoaded", async () => {
                     borrarMemoriaIdx(st.claveDocActivoUsuario(usuarioClaveActual));
                 }
                 actualizarListaDocumentos();
+                await limpiarEstadoEnServidor();
                 limpiarVisorCuartoVacio();
             }
 
@@ -944,7 +1158,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
     }, 1500);
 
-    ponerFechaActualHoy(true);
+    ponerFechaActualHoy(false);
     setInterval(() => ponerFechaActualHoy(false), 5000);
 
     window.addEventListener("pageshow", async () => {
@@ -955,6 +1169,19 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
 
     window.addEventListener("pagehide", () => {
+        if (!sincronizandoEstadoServidor && (listaDeArchivos.length > 0 || Object.values(recolectarBorradorFormularioActual()).some(Boolean))) {
+            const baseUrl = obtenerUrlBaseApiIdx();
+            const payload = JSON.stringify(construirPayloadEstadoServidor());
+            try {
+                fetch(`${baseUrl}/api/indexamiento/estado`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    credentials: "include",
+                    keepalive: true,
+                    body: payload,
+                }).catch(() => {});
+            } catch (_) {}
+        }
         listaDeArchivos.forEach(doc => {
             if (doc && doc.url) revocarUrlSiEsBlob(doc.url);
         });
@@ -1001,6 +1228,7 @@ function actualizarListaDocumentos() {
                 st.guardarDocumentoActivoEnCuarto(doc.nombre, obtenerClaveUsuarioSiActual());
             }
             actualizarListaDocumentos();
+            programarSincronizacionEstadoServidor(100);
             await mostrarEnVisor(doc);
         });
 
@@ -1060,6 +1288,10 @@ async function mostrarEnVisor(doc) {
                 doc.url = urlDb;
             }
         } catch (_) {}
+    }
+    if ((!urlVisor || urlVisor.startsWith("blob:")) && doc.driveId) {
+        urlVisor = `${obtenerUrlBaseApiIdx()}/api/drive/archivo/${encodeURIComponent(doc.driveId)}`;
+        doc.url = urlVisor;
     }
 
     if (!esTokenVigente(token)) return;
@@ -1123,7 +1355,7 @@ async function guardarMetadataEnServidor(nombreArchivoParam = "", usuarioIndexoP
     const docActivo = obtenerDocumentoActivoEnPantalla();
 
     const archivoFinal = nombreArchivoParam || ultimoNombreArchivo || nombreCalculado || docActivo?.nombre || listaDeArchivos[0]?.nombre || 'Sin nombre';
-    const usuarioFinal = String(usuarioIndexoParam || (st && typeof st.obtenerUsuarioIndexadorActual === "function" ? st.obtenerUsuarioIndexadorActual() : "") || "").trim();
+    const usuarioFinal = String(usuarioIndexoParam || (st && typeof st.obtenerUsuarioIndexadorActual === "function" ? st.obtenerUsuarioIndexadorActual() : "") || obtenerClaveUsuarioSiActual() || "").trim();
     const idFila = idUnicoFilaParam || "";
 
     const data = {
@@ -1194,6 +1426,9 @@ async function guardarControlTiemposEnServidor(fechaStr, corte) {
 function limpiarBorradorFormulario(usuarioActual = obtenerClaveUsuarioSiActual()) {
     document.querySelectorAll(SELECTOR_CAMPOS_FORM).forEach(input => {
         if (!input.id || input.id === "fechaProceso") return;
+        if (st && typeof st.guardarBorradorInput === "function") {
+            st.guardarBorradorInput(input.id, "", usuarioActual);
+        }
         const claveBorrador = st && typeof st.claveBorradorInput === "function"
             ? st.claveBorradorInput(input.id, usuarioActual)
             : `borrador_${usuarioActual}_${input.id}`;

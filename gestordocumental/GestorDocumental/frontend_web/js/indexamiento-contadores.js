@@ -28,7 +28,7 @@ function obtenerSesionActiva() {
         const s = window.GestorPermisos.obtenerSesion();
         if (s) return s;
     }
-    return window.__SESION_ACTIVA__ || null;
+    return window.sesionActivaServidor || window.__SESION_ACTIVA__ || null;
 }
 
 function normalizarIdentificadorUsuario(valor) {
