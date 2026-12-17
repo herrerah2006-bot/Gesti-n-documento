@@ -1159,17 +1159,18 @@ async function guardarMetadataEnServidor(nombreArchivoParam = "", usuarioIndexoP
 }
 
 async function guardarControlTiemposEnServidor(fechaStr, corte) {
-    const cantidadPm = corte?.totalContratos || 1;
     const ahora = new Date();
     const corteTag = corte?.corte || "";
-    const claveDedupe = `/api/control-tiempos::${fechaStr}::${corteTag}`;
+    const idControlTiempo = `${fechaStr}::${corteTag}`;
+    const claveDedupe = `/api/control-tiempos::${idControlTiempo}`;
 
     const payloadControlTiempos = {
+        idUnicoFila: idControlTiempo,
         fechaTurno: fechaStr,
         cantidad1: 1,
         horaInicio1: "10:00 a. m.",
         horaFin1: "11:30 a. m.",
-        cantidad2: cantidadPm,
+        cantidad2: 1,
         horaInicio2: "11:00 a. m.",
         horaFin2: "17:00 p. m.",
         horasPorcentaje: "2:00",
@@ -1178,7 +1179,7 @@ async function guardarControlTiemposEnServidor(fechaStr, corte) {
         fechaCreacion: obtenerFechaFormateada("sql", ahora)
     };
 
-    encolarEnvioPendiente("/api/control-tiempos", payloadControlTiempos);
+    encolarEnvioPendiente("/api/control-tiempos", payloadControlTiempos, idControlTiempo);
 
     try {
         await enviarJsonConConfirmacion("/api/control-tiempos", payloadControlTiempos);
