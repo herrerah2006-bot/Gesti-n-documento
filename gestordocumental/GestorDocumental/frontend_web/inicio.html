@@ -477,6 +477,9 @@
     <script>
         const ROLES_PERMITIDOS = ["administrador", "usuario", "lector"];
         const URL_BACKEND_INICIO = "https://gesti-n-documento.onrender.com";
+        let ultimoUsuarioIndexamientoMemoria = typeof window.__ULTIMO_USUARIO_INDEXAMIENTO__ === "string"
+            ? window.__ULTIMO_USUARIO_INDEXAMIENTO__
+            : "";
 
         function redirigirALogin() {
             window.location.replace("login.html");
@@ -487,7 +490,9 @@
                 if (window.seguridadCentral) {
                     const s = typeof window.seguridadCentral.esperarSesion === "function"
                         ? await window.seguridadCentral.esperarSesion()
-                        : await window.seguridadCentral.consultarSesionReal();
+                        : (typeof window.seguridadCentral.cargarSesion === "function"
+                            ? await window.seguridadCentral.cargarSesion()
+                            : window.seguridadCentral.obtenerSesion?.());
 
                     const rolSeg = String(s?.rol || "").trim().toLowerCase();
                     if (s && s.usuario && ROLES_PERMITIDOS.includes(rolSeg)) {
@@ -582,11 +587,12 @@
                 }
             }
 
-            const marcaSesionAnterior = sessionStorage.getItem("ultimo_usuario_indexamiento");
+            const marcaSesionAnterior = ultimoUsuarioIndexamientoMemoria;
             if (sesion.debeCambiarClave || (marcaSesionAnterior && marcaSesionAnterior !== nombreMostrar)) {
                 liberarMemoriaVisorYCola();
             }
-            sessionStorage.setItem("ultimo_usuario_indexamiento", nombreMostrar);
+            ultimoUsuarioIndexamientoMemoria = nombreMostrar;
+            window.__ULTIMO_USUARIO_INDEXAMIENTO__ = nombreMostrar;
 
             window.addEventListener("beforeunload", () => {
                 if (Array.isArray(window.listaDeArchivos)) {
@@ -856,6 +862,13 @@
             document.getElementById("btnCerrarHistorialIndex")?.addEventListener("click", () => {
                 modalHist.classList.add("hidden");
                 modalHist.classList.remove("flex");
+            });
+
+            window.addEventListener("seguridad:sesion-actualizada", async () => {
+                const actualizada = await verificarSesionServidor();
+                if (!actualizada) {
+                    redirigirALogin();
+                }
             });
         });
     </script>

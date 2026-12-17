@@ -1,7 +1,5 @@
 document.addEventListener("DOMContentLoaded", async () => {
     const CLAVE_HISTORIAL_TIEMPOS = "historial_borrados_control_tiempos";
-    const CLAVE_RESPALDO_TIEMPOS = "control_tiempos";
-    const CLAVE_REPORTES_LOCAL = "contratos_indexados";
     const CACHE_TTL_MS = 45000;
     const FETCH_TIMEOUT_MS = 10000;
     const bs = window.baseSistema || null;
@@ -181,10 +179,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
         if (aviso) {
             if (esAdmin) {
-                aviso.textContent = "Modo Administrador: vinculado a Reportes del día.";
+                aviso.textContent = "Modo Administrador: Control de Tiempos.";
                 aviso.className = "text-amber-700 font-medium";
             } else if (rol === "usuario") {
-                aviso.textContent = "Modo Usuario: vinculado a Reportes del día y exportación a Excel.";
+                aviso.textContent = "Modo Usuario: Control de Tiempos y exportación a Excel.";
                 aviso.className = "text-indigo-700 font-medium";
             } else if (rol === "lector") {
                 aviso.textContent = "Modo Lector: solo consulta y exportación.";
@@ -211,8 +209,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         return entrada;
     }
 
-    function guardarCacheTiempos(registros, totalDocs) {
-        cacheTiemposMemoria.set(claveCacheTiempos, { ts: Date.now(), registros, totalDocs });
+    function guardarCacheTiempos(registros) {
+        cacheTiemposMemoria.set(claveCacheTiempos, { ts: Date.now(), registros });
     }
 
     const invalidarCacheTiempos = () => {
@@ -248,7 +246,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!tbody) return;
 
     let registrosTiemposMysql = [];
-    let totalDocumentosReportes = 0;
     let cargandoActualmente = false;
     const clavesSeleccionadas = new Set();
 
@@ -303,19 +300,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         };
     }
 
-    function contarDocumentosPorFecha(listaClientes) {
-        const conteo = new Map();
-        (Array.isArray(listaClientes) ? listaClientes : []).forEach((doc) => {
-            const clave = normalizarClaveFecha(
-                doc.fechaProceso ?? doc.fecha_proceso ?? doc.fechaRegistro ?? doc.fecha_registro ?? ""
-            );
-            if (clave) conteo.set(clave, (conteo.get(clave) || 0) + 1);
-        });
-        return conteo;
-    }
-
-    function consolidarYVincularAReportes(listaTiemposRaw, listaClientesRaw) {
-        const conteoPorFecha = contarDocumentosPorFecha(listaClientesRaw);
+    function consolidarTiempos(listaTiemposRaw) {
         const mapaTiempos = new Map();
 
         (Array.isArray(listaTiemposRaw) ? listaTiemposRaw : []).forEach((item) => {
@@ -336,54 +321,13 @@ document.addEventListener("DOMContentLoaded", async () => {
                 .forEach((campo) => { if (filaNorm[campo]) existente[campo] = filaNorm[campo]; });
         });
 
-        const filasFinales = [];
-        conteoPorFecha.forEach((totalDocsDia, claveFecha) => {
-            if (totalDocsDia <= 0) return;
-            const baseTiempo = mapaTiempos.get(claveFecha) || normalizarCorte({ fechaTurno: claveFecha });
-            filasFinales.push({
-                ...baseTiempo,
-                claveFecha,
-                fechaTurno: /^\d{4}-\d{2}-\d{2}$/.test(claveFecha)
-                    ? formatearFechaLatamDesdeIso(claveFecha)
-                    : (baseTiempo.fechaTurno || claveFecha),
-                cantidad1: 1,
-                cantidad2: totalDocsDia
-            });
-        });
-
-        return filasFinales;
+        return Array.from(mapaTiempos.values());
     }
 
     function ponerEstadoMysql(texto, clase) {
         if (!estadoMysql) return;
         estadoMysql.textContent = texto;
         estadoMysql.className = clase;
-    }
-
-    function cargarDesdeRespaldoMemoria() {
-        const clientesLocal = Array.isArray(window.__CONTRATOS_INDEXADOS__)
-            ? window.__CONTRATOS_INDEXADOS__
-            : leerJson(CLAVE_REPORTES_LOCAL, []);
-        const tiemposLocal = leerJson(CLAVE_RESPALDO_TIEMPOS, []);
-        const listaClientes = Array.isArray(clientesLocal) ? clientesLocal : [];
-        const listaTiempos = Array.isArray(tiemposLocal) ? tiemposLocal : [];
-
-        totalDocumentosReportes = listaClientes.length;
-        registrosTiemposMysql = consolidarYVincularAReportes(listaTiempos, listaClientes);
-        guardarJson(CLAVE_RESPALDO_TIEMPOS, registrosTiemposMysql);
-
-        if (registrosTiemposMysql.length > 0) {
-            ponerEstadoMysql(
-                `Modo memoria (${registrosTiemposMysql.length} días | ${totalDocumentosReportes} docs)`,
-                "text-[11px] text-amber-700 font-medium"
-            );
-        } else {
-            ponerEstadoMysql(
-                "Sin documentos vigentes en Reportes (0)",
-                "text-[11px] text-slate-500 font-medium"
-            );
-        }
-        guardarCacheTiempos(registrosTiemposMysql, totalDocumentosReportes);
     }
 
     async function cargarTiemposDesdeMysql({ forzarRed = false } = {}) {
@@ -393,11 +337,10 @@ document.addEventListener("DOMContentLoaded", async () => {
             const cached = leerCacheTiempos();
             if (cached) {
                 registrosTiemposMysql = cached.registros || [];
-                totalDocumentosReportes = cached.totalDocs || 0;
                 ponerEstadoMysql(
-                    totalDocumentosReportes === 0 && registrosTiemposMysql.length === 0
-                        ? "Sin documentos vigentes en Reportes (0)"
-                        : `Caché activa (${registrosTiemposMysql.length} días | ${totalDocumentosReportes} docs)`,
+                    registrosTiemposMysql.length === 0
+                        ? "Sin registros en Control de Tiempos (0)"
+                        : `Caché activa (${registrosTiemposMysql.length} días)`,
                     "text-[11px] text-emerald-700 font-medium"
                 );
                 renderTablaTiempos();
@@ -409,36 +352,30 @@ document.addEventListener("DOMContentLoaded", async () => {
         ponerEstadoMysql("Consultando MySQL...", "text-[11px] text-slate-500");
 
         try {
-            const [respTiempos, respClientes] = await Promise.all([
-                pedirApi("/api/control-tiempos", { method: "GET" }),
-                pedirApi("/api/clientes", { method: "GET" })
-            ]);
-
-            if (!respTiempos.ok || !respClientes.ok) {
-                cargarDesdeRespaldoMemoria();
+            const respTiempos = await pedirApi("/api/control-tiempos", { method: "GET" });
+            if (!respTiempos.ok) {
+                registrosTiemposMysql = [];
+                ponerEstadoMysql("Error al consultar MySQL", "text-[11px] text-red-600 font-medium");
                 renderTablaTiempos();
                 return;
             }
 
             const listaTiempos = extraerListaRespuesta(respTiempos.data);
-            const listaClientes = extraerListaRespuesta(respClientes.data);
-            totalDocumentosReportes = listaClientes.length;
-
-            registrosTiemposMysql = consolidarYVincularAReportes(listaTiempos, listaClientes);
-            guardarJson(CLAVE_RESPALDO_TIEMPOS, registrosTiemposMysql);
+            registrosTiemposMysql = consolidarTiempos(listaTiempos);
 
             if (registrosTiemposMysql.length === 0) {
-                ponerEstadoMysql("Sin documentos vigentes en Reportes (0)", "text-[11px] text-slate-500 font-medium");
+                ponerEstadoMysql("Sin registros en Control de Tiempos (0)", "text-[11px] text-slate-500 font-medium");
             } else {
                 ponerEstadoMysql(
-                    `MySQL conectado (${registrosTiemposMysql.length} días | ${totalDocumentosReportes} docs)`,
+                    `MySQL conectado (${registrosTiemposMysql.length} días)`,
                     "text-[11px] text-emerald-700 font-medium"
                 );
             }
 
-            guardarCacheTiempos(registrosTiemposMysql, totalDocumentosReportes);
+            guardarCacheTiempos(registrosTiemposMysql);
         } catch {
-            cargarDesdeRespaldoMemoria();
+            registrosTiemposMysql = [];
+            ponerEstadoMysql("Sin registros en Control de Tiempos (0)", "text-[11px] text-slate-500 font-medium");
         } finally {
             cargandoActualmente = false;
         }
@@ -582,7 +519,6 @@ document.addEventListener("DOMContentLoaded", async () => {
             }
         }
 
-        guardarJson(CLAVE_RESPALDO_TIEMPOS, []);
         registrosTiemposMysql = [];
         clavesSeleccionadas.clear();
         invalidarCacheTiempos();
@@ -606,9 +542,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             ? entrada.datos
             : [entrada.datos];
 
-        const respClientes = await pedirApi("/api/clientes", { method: "GET" });
-        const listaClientes = respClientes.ok ? extraerListaRespuesta(respClientes.data) : leerJson(CLAVE_REPORTES_LOCAL, []);
-        const consolidadas = consolidarYVincularAReportes(listaArestaurar, listaClientes);
+        const consolidadas = consolidarTiempos(listaArestaurar);
 
         for (const reg of consolidadas) {
             const c = normalizarCorte(reg);
@@ -629,7 +563,6 @@ document.addEventListener("DOMContentLoaded", async () => {
             });
         }
 
-        guardarJson(CLAVE_RESPALDO_TIEMPOS, consolidadas);
         const nuevoHist = (Array.isArray(hist) ? hist : []).filter((h) => String(h.id) !== String(idHistorial));
         guardarJson(CLAVE_HISTORIAL_TIEMPOS, nuevoHist);
         renderHistorialTiempos();

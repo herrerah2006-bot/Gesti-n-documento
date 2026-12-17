@@ -12,13 +12,10 @@ class SeguridadCentral {
             "admin",
             "permisos"
         ]);
-        this.tiempoInactividadMs = opciones.tiempoInactividadMs || 3 * 60 * 1000;
         this.sesionActual = null;
         this.promesaSesion = null;
-        this.temporizadorInactividad = null;
         this.bloqueadoPorSeguridad = false;
         this._listeners = new Set();
-        this._enlazadoEventos = false;
         this._ultimoEstadoNotificado = "";
     }
 
@@ -53,8 +50,6 @@ class SeguridadCentral {
     iniciar() {
         if (this.promesaSesion) return this.promesaSesion;
         this.limpiarAlmacenamiento();
-        this._enlazarVigilancia();
-        this._reiniciarTemporizador();
         this.promesaSesion = this.cargarSesion().finally(() => {
             this.promesaSesion = null;
         });
@@ -100,31 +95,8 @@ class SeguridadCentral {
             user: usuario,
             rol
         };
-        this._reiniciarTemporizador();
         this._notificar({ bloqueado: false, motivo: "sesion_establecida" });
         return this.sesionActual;
-    }
-
-    _reiniciarTemporizador() {
-        if (this.temporizadorInactividad) {
-            clearTimeout(this.temporizadorInactividad);
-        }
-        this.temporizadorInactividad = setTimeout(() => {
-            this.bloquearPorSeguridad("inactividad");
-        }, this.tiempoInactividadMs);
-    }
-
-    _enlazarVigilancia() {
-        if (this._enlazadoEventos || typeof document === "undefined") return;
-        this._enlazadoEventos = true;
-
-        ["mousemove", "keydown", "click", "touchstart", "scroll"].forEach((ev) => {
-            window.addEventListener(ev, () => {
-                if (!this.bloqueadoPorSeguridad) {
-                    this._reiniciarTemporizador();
-                }
-            }, { passive: true });
-        });
     }
 
     async cargarSesion() {
@@ -149,7 +121,6 @@ class SeguridadCentral {
 
             this.bloqueadoPorSeguridad = false;
             this.sesionActual = { ...data, usuario, rol };
-            this._reiniciarTemporizador();
             this._notificar({ bloqueado: false, motivo: "sesion_activa" });
             return this.sesionActual;
         } catch (_) {

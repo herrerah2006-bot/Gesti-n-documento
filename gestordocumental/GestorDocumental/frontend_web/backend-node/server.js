@@ -1457,42 +1457,79 @@ app.get('/api/control-tiempos', exigirSesionEnBase, async (req, res) => {
 
 app.post('/api/control-tiempos', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const body = req.body || {};
+  const fechaTurno = String(body.fechaTurno || body.fecha_turno || '').trim();
+
+  if (!fechaTurno) {
+    return res.status(400).json({
+      status: 'error',
+      mensaje: 'Falta fechaTurno.',
+    });
+  }
+
+  const cantidad1 = normalizarEntero(body.cantidad1, 1);
+  const horaInicio1 = String(body.horaInicio1 || '').trim();
+  const horaFin1 = String(body.horaFin1 || '').trim();
+  const cantidad2 = normalizarEntero(body.cantidad2, 0);
+  const horaInicio2 = String(body.horaInicio2 || '').trim();
+  const horaFin2 = String(body.horaFin2 || '').trim();
+  const horasPorcentaje = String(body.horasPorcentaje || '').trim();
+  const horasPorProceso = String(body.horasPorProceso || '').trim();
+  const totalHoras = String(body.totalHoras || '').trim();
+  const fechaCreacion = String(body.fechaCreacion || '').trim();
+
   console.log('⏱ [POST /api/control-tiempos] Corte recibido:', {
-    fechaTurno: body.fechaTurno,
-    cantidad1: body.cantidad1,
-    cantidad2: body.cantidad2,
-    totalHoras: body.totalHoras,
+    fechaTurno,
+    cantidad1,
+    cantidad2,
+    totalHoras,
   });
 
   try {
     const [result] = await conTimeout(
       pool.query(
         `INSERT INTO control_tiempos
-          (fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2, hora_inicio_2, hora_fin_2, horas_porcentaje, horas_por_proceso, total_horas, fecha_creacion)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2, hora_inicio_2, hora_fin_2, horas_por_porcentaje, horas_por_proceso, total_horas, fecha_creacion)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+          cantidad_1 = VALUES(cantidad_1),
+          hora_inicio_1 = VALUES(hora_inicio_1),
+          hora_fin_1 = VALUES(hora_fin_1),
+          cantidad_2 = cantidad_2 + VALUES(cantidad_2),
+          hora_inicio_2 = VALUES(hora_inicio_2),
+          hora_fin_2 = VALUES(hora_fin_2),
+          horas_por_porcentaje = VALUES(horas_por_porcentaje),
+          horas_por_proceso = VALUES(horas_por_proceso),
+          total_horas = VALUES(total_horas)`,
         [
-          String(body.fechaTurno || '').trim(),
-          normalizarEntero(body.cantidad1, 0),
-          String(body.horaInicio1 || '').trim(),
-          String(body.horaFin1 || '').trim(),
-          normalizarEntero(body.cantidad2, 0),
-          String(body.horaInicio2 || '').trim(),
-          String(body.horaFin2 || '').trim(),
-          String(body.horasPorcentaje || '').trim(),
-          String(body.horasPorProceso || '').trim(),
-          String(body.totalHoras || '').trim(),
-          String(body.fechaCreacion || '').trim(),
+          fechaTurno,
+          cantidad1,
+          horaInicio1,
+          horaFin1,
+          cantidad2,
+          horaInicio2,
+          horaFin2,
+          horasPorcentaje,
+          horasPorProceso,
+          totalHoras,
+          fechaCreacion,
         ]
       ),
       15000,
       'Timeout al guardar control de tiempos en MySQL.'
     );
 
-    console.log(`✔ [POST /api/control-tiempos] Corte "${body.fechaTurno || ''}" guardado en MySQL con ID ${result.insertId}.`);
+    const [[fila]] = await conTimeout(
+      pool.query('SELECT * FROM control_tiempos WHERE fecha_turno = ? LIMIT 1', [fechaTurno]),
+      10000,
+      'Timeout al consultar registro actualizado de control de tiempos.'
+    );
+
+    console.log(`✔ [POST /api/control-tiempos] Corte "${fechaTurno}" sincronizado en MySQL (cantidad_2: ${fila?.cantidad_2 ?? cantidad2}).`);
     return res.status(200).json({
       status: 'success',
-      id: result.insertId,
-      message: 'Control de tiempos guardado en MySQL con éxito',
+      id: fila?.id || result.insertId,
+      registro: fila || null,
+      message: 'Control de tiempos guardado y consolidado en MySQL con éxito',
     });
   } catch (err) {
     console.error('❌ [POST /api/control-tiempos] Error en POST /api/control-tiempos:', err);
