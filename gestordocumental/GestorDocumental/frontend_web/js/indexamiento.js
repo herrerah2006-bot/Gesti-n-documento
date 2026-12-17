@@ -16,6 +16,7 @@ const MAX_PDF_BYTES_ESTADO = 8 * 1024 * 1024;
 const st = window.IndexamientoStorage;
 const almacenIndexamientoMemoria = new Map();
 const documentosRetiradosEnSesion = new Set();
+const documentosIndexadosEnSesion = new Set();
 
 function normalizarNombreDocIdx(nombre) {
     return String(nombre || "").trim().toLowerCase();
@@ -28,10 +29,25 @@ function marcarDocumentoComoRetirado(nombreDoc) {
     }
 }
 
+function marcarDocumentoComoIndexado(nombreDoc) {
+    const clave = normalizarNombreDocIdx(nombreDoc);
+    if (clave) {
+        documentosIndexadosEnSesion.add(clave);
+        documentosRetiradosEnSesion.add(clave);
+    }
+}
+
+function esDocumentoBloqueadoPorIndexacion(nombreDoc) {
+    const clave = normalizarNombreDocIdx(nombreDoc);
+    if (!clave) return false;
+    return documentosIndexadosEnSesion.has(clave) || documentosRetiradosEnSesion.has(clave);
+}
+
 function permitirDocumentoReimportado(nombreDoc) {
     const clave = normalizarNombreDocIdx(nombreDoc);
     if (clave) {
         documentosRetiradosEnSesion.delete(clave);
+        documentosIndexadosEnSesion.delete(clave);
     }
 }
 
@@ -39,7 +55,7 @@ function filtrarDocumentosNoRetirados(docs) {
     if (!Array.isArray(docs)) return [];
     return docs.filter((doc) => {
         if (!doc || !doc.nombre) return false;
-        return !documentosRetiradosEnSesion.has(normalizarNombreDocIdx(doc.nombre));
+        return !esDocumentoBloqueadoPorIndexacion(doc.nombre);
     });
 }
 
@@ -127,6 +143,15 @@ function recolectarBorradorFormularioActual() {
     return borrador;
 }
 
+function vaciarCamposFormularioEstricto() {
+    document.querySelectorAll(SELECTOR_CAMPOS_FORM).forEach((input) => {
+        if (!input.id || input.id === "fechaProceso") return;
+        input.value = "";
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    ponerFechaActualHoy(true);
+}
+
 function construirPayloadEstadoServidor() {
     const docActivo = obtenerDocumentoActivoEnPantalla();
     const colaSerializada = filtrarDocumentosNoRetirados(listaDeArchivos)
@@ -143,7 +168,7 @@ function construirPayloadEstadoServidor() {
             };
         });
 
-    const activoValido = docActivo && docActivo.nombre && !documentosRetiradosEnSesion.has(normalizarNombreDocIdx(docActivo.nombre))
+    const activoValido = docActivo && docActivo.nombre && !esDocumentoBloqueadoPorIndexacion(docActivo.nombre)
         ? String(docActivo.nombre).trim()
         : (colaSerializada[0]?.nombre || "");
 
@@ -223,22 +248,30 @@ async function limpiarEstadoEnServidor() {
     }
 }
 
-function aplicarValorContadorSiEnUi(usuarioClave, totalValor) {
-    const seguro = Math.max(0, Number(totalValor) || 0);
+function aplicarValorContadorSiEnUi(usuarioClave, totalValor, { permitirBajar = true } = {}) {
+    const entrante = Math.max(0, Number(totalValor) || 0);
+    const seguro = permitirBajar ? entrante : Math.max(entrante, contadorSiActual, Number(window.contadorSiActual) || 0);
+    const claveLimpia = String(usuarioClave || obtenerClaveUsuarioSiActual() || "").trim();
+    const claveNormalizada = normalizarClaveActorSi(claveLimpia);
+
     contadorSiActual = seguro;
     window.contadorSiActual = seguro;
-    guardarContadorSiPorClave(usuarioClave, seguro);
+
+    if (claveLimpia) guardarContadorSiPorClave(claveLimpia, seguro);
+    if (claveNormalizada && claveNormalizada !== claveLimpia) {
+        guardarContadorSiPorClave(claveNormalizada, seguro);
+    }
 
     const contadorSiEl = document.getElementById("contadorSi");
     if (contadorSiEl) {
         contadorSiEl.innerText = String(seguro);
     }
     if (typeof window.renderizarContadorSiCuarto === "function") {
-        window.renderizarContadorSiCuarto(usuarioClave);
+        window.renderizarContadorSiCuarto(claveLimpia || claveNormalizada);
     }
 }
 
-async function sincronizarContadorSiDesdeServidor(usuarioClave = obtenerClaveUsuarioSiActual()) {
+async function sincronizarContadorSiDesdeServidor(usuarioClave = obtenerClaveUsuarioSiActual(), { permitirBajar = true } = {}) {
     const baseUrl = obtenerUrlBaseApiIdx();
     const usuarioLimpio = String(usuarioClave || "").trim();
     const claveObjetivo = normalizarClaveActorSi(usuarioLimpio).toLowerCase();
@@ -256,7 +289,7 @@ async function sincronizarContadorSiDesdeServidor(usuarioClave = obtenerClaveUsu
             const dataUsuario = await respUsuario.json().catch(() => null);
             const rawContador = dataUsuario?.contador_si ?? dataUsuario?.contadorSi ?? dataUsuario?.usuario?.contador_si;
             if (rawContador !== undefined && rawContador !== null && Number.isFinite(Number(rawContador))) {
-                aplicarValorContadorSiEnUi(usuarioLimpio, Number(rawContador));
+                aplicarValorContadorSiEnUi(usuarioLimpio, Number(rawContador), { permitirBajar });
                 return;
             }
         }
@@ -278,7 +311,7 @@ async function sincronizarContadorSiDesdeServidor(usuarioClave = obtenerClaveUsu
             return autor && autor === claveObjetivo;
         }).length;
 
-        aplicarValorContadorSiEnUi(usuarioLimpio, totalUsuario);
+        aplicarValorContadorSiEnUi(usuarioLimpio, totalUsuario, { permitirBajar });
     } catch (_) {}
 }
 
@@ -794,7 +827,7 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
     });
 
     ponerFechaActualHoy(false);
-    await sincronizarContadorSiDesdeServidor(usuarioClave);
+    await sincronizarContadorSiDesdeServidor(usuarioClave, { permitirBajar: false });
 
     if (listaDeArchivos.length > 0) {
         const docActivoCandidato =
@@ -807,7 +840,7 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
                         : `doc_activo_${usuarioClave}`,
                     ""
                 ));
-        const docActivoNombre = documentosRetiradosEnSesion.has(normalizarNombreDocIdx(docActivoCandidato))
+        const docActivoNombre = esDocumentoBloqueadoPorIndexacion(docActivoCandidato)
             ? listaDeArchivos[0].nombre
             : docActivoCandidato;
         const idxEncontrado = listaDeArchivos.findIndex(d => d.nombre === docActivoNombre);
@@ -914,6 +947,7 @@ async function agregarArchivosALaCola(items, mapearItem) {
             window.setProgresoCargaDocumento(65, `Guardando en cola: ${ultimoDocCargado.nombre}`);
         }
 
+        listaDeArchivos = filtrarDocumentosNoRetirados(listaDeArchivos);
         window.listaDeArchivos = listaDeArchivos;
         if (st && typeof st.guardarListaArchivosSegura === "function") {
             st.guardarListaArchivosSegura(listaDeArchivos, usuarioActual);
@@ -1020,7 +1054,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             autorIndexador,
             cantidad: qty
         });
-        sincronizarContadorSiDesdeServidor(obtenerClaveUsuarioSiActual());
+        sincronizarContadorSiDesdeServidor(obtenerClaveUsuarioSiActual(), { permitirBajar: true });
     });
 
     window.addEventListener("reportes:limpieza-total", (e) => {
@@ -1028,7 +1062,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (typeof window.limpiarTicketsSiPorLimpiezaTotal === "function") {
             window.limpiarTicketsSiPorLimpiezaTotal(detalle.idsUnicosFila, detalle.borradosPorUsuario);
         }
-        sincronizarContadorSiDesdeServidor(obtenerClaveUsuarioSiActual());
+        sincronizarContadorSiDesdeServidor(obtenerClaveUsuarioSiActual(), { permitirBajar: true });
     });
 
     window.addEventListener("seguridad:sesion-actualizada", async () => {
@@ -1052,9 +1086,30 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     window.actualizarListaDocumentos = actualizarListaDocumentos;
 
-    [document.getElementById("btnIndexadoSuperior"), document.getElementById("btnIndexadoPanel")].forEach(el => {
-        if (!el) return;
-        el.addEventListener("click", async () => {
+    let indexandoEnCurso = false;
+    const enviosIndexacionEnCurso = new Set();
+
+    const botonesIndexar = [
+        document.getElementById("btnIndexadoSuperior"),
+        document.getElementById("btnIndexadoPanel")
+    ].filter(Boolean);
+
+    function setEstadoBotonesIndexar(bloqueado) {
+        botonesIndexar.forEach((btn) => {
+            btn.disabled = bloqueado;
+            btn.setAttribute("aria-disabled", bloqueado ? "true" : "false");
+            btn.classList.toggle("opacity-50", bloqueado);
+            btn.classList.toggle("cursor-not-allowed", bloqueado);
+        });
+    }
+
+    botonesIndexar.forEach((el) => {
+        el.addEventListener("click", async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+
+            if (indexandoEnCurso) return;
+
             if (listaDeArchivos.length === 0) {
                 alert("⚠ Error: No hay documentos pendientes en tu cuarto. Debe importar un documento primero.");
                 return;
@@ -1083,127 +1138,144 @@ document.addEventListener("DOMContentLoaded", async () => {
                 return;
             }
 
-            const idUnicoFila = generarIdUnicoFila();
-            const nombreArchivoGenerado = `${nroContrato}_${nombreCliente}.pdf`;
-            ultimoNombreArchivo = nombreArchivoGenerado;
-            const usuarioQueIndexo = st && typeof st.obtenerUsuarioIndexadorActual === "function"
-                ? st.obtenerUsuarioIndexadorActual()
-                : "";
-            const usuarioClaveActual = obtenerClaveUsuarioSiActual();
+            const claveBloqueoDoc = `${normalizarNombreDocIdx(docActual.nombre)}::${nroContrato.trim().toLowerCase()}`;
+            if (enviosIndexacionEnCurso.has(claveBloqueoDoc)) return;
 
-            const ahora = new Date();
-            const horaActualStr = `${String(ahora.getHours()).padStart(2, '0')}:${String(ahora.getMinutes()).padStart(2, '0')}`;
-            const fechaActualStr = obtenerFechaFormateada("latam", ahora);
-            const corteEtiqueta = st && typeof st.obtenerCorteActualEtiqueta === "function"
-                ? st.obtenerCorteActualEtiqueta()
-                : "";
+            indexandoEnCurso = true;
+            enviosIndexacionEnCurso.add(claveBloqueoDoc);
+            setEstadoBotonesIndexar(true);
 
-            if (st && typeof st.guardarPdfLoteReporte === "function") {
-                await st.guardarPdfLoteReporte(nombreArchivoGenerado, docActual, usuarioClaveActual);
-            }
-            const pdfViajero = await prepararPdfParaViaje(docActual, usuarioClaveActual);
+            try {
+                const idUnicoFila = generarIdUnicoFila();
+                const nombreArchivoGenerado = `${nroContrato}_${nombreCliente}.pdf`;
+                ultimoNombreArchivo = nombreArchivoGenerado;
+                const usuarioQueIndexo = st && typeof st.obtenerUsuarioIndexadorActual === "function"
+                    ? st.obtenerUsuarioIndexadorActual()
+                    : "";
+                const usuarioClaveActual = obtenerClaveUsuarioSiActual();
 
-            const datosContrato = {
-                idUnicoFila,
-                fechaProceso,
-                fechaContrato,
-                nroDistribuidor,
-                nroContrato,
-                nombreCliente,
-                observaciones,
-                nombreEmpresa,
-                codigoEmpresa,
-                areaEmpresa,
-                corte: corteEtiqueta,
-                archivo: nombreArchivoGenerado,
-                documentoOrigen: docActual.nombre || "",
-                pdfUrl: pdfViajero,
-                pdfDataUrl: pdfViajero,
-                cuentaSi: 1,
-                usuarioIndexo: usuarioQueIndexo,
-                usuario_indexo: usuarioQueIndexo,
-                fechaRegistro: ahora.toLocaleString(),
-                horaRegistro: horaActualStr
-            };
+                const ahora = new Date();
+                const horaActualStr = `${String(ahora.getHours()).padStart(2, '0')}:${String(ahora.getMinutes()).padStart(2, '0')}`;
+                const fechaActualStr = obtenerFechaFormateada("latam", ahora);
+                const corteEtiqueta = st && typeof st.obtenerCorteActualEtiqueta === "function"
+                    ? st.obtenerCorteActualEtiqueta()
+                    : "";
 
-            if (typeof window.registrarTicketSiFila === "function") {
-                window.registrarTicketSiFila(idUnicoFila, usuarioQueIndexo, nombreArchivoGenerado);
-            }
-            guardarRespaldoPdfEnDetalle(
-                [idUnicoFila, nombreArchivoGenerado, docActual.nombre],
-                pdfViajero,
-                datosContrato
-            );
-            if (st && typeof st.acumularDocumentoEnLoteReporte === "function") {
-                st.acumularDocumentoEnLoteReporte(datosContrato, nombreArchivoGenerado, corteEtiqueta);
-            }
+                if (st && typeof st.guardarPdfLoteReporte === "function") {
+                    await st.guardarPdfLoteReporte(nombreArchivoGenerado, docActual, usuarioClaveActual);
+                }
+                const pdfViajero = await prepararPdfParaViaje(docActual, usuarioClaveActual);
 
-            const envioClienteOk = await guardarMetadataEnServidor(nombreArchivoGenerado, usuarioQueIndexo, idUnicoFila);
-            if (typeof window.incrementarContadorSi === "function") {
-                window.incrementarContadorSi(usuarioClaveActual);
-            }
-
-            const contratosPrev = leerMemoriaIdx("contratos_indexados", []);
-            const registrosGuardados = Array.isArray(contratosPrev) ? [...contratosPrev] : [];
-            registrosGuardados.push(datosContrato);
-            guardarMemoriaIdx("contratos_indexados", registrosGuardados);
-            window.__CONTRATOS_INDEXADOS__ = registrosGuardados;
-
-            const tiemposPrev = leerMemoriaIdx("control_tiempos", []);
-            const controlTiempos = Array.isArray(tiemposPrev) ? [...tiemposPrev] : [];
-            let registroHoy = controlTiempos.find(c => c.fechaTurno && c.fechaTurno.includes(fechaActualStr) && c.corte === corteEtiqueta);
-
-            if (registroHoy) {
-                registroHoy.totalContratos = (registroHoy.totalContratos || 0) + 1;
-                registroHoy.cantidadFolios = registroHoy.totalContratos;
-            } else {
-                registroHoy = {
-                    fechaTurno: `${fechaActualStr} - ${corteEtiqueta}`,
+                const datosContrato = {
+                    idUnicoFila,
+                    fechaProceso,
+                    fechaContrato,
+                    nroDistribuidor,
+                    nroContrato,
+                    nombreCliente,
+                    observaciones,
+                    nombreEmpresa,
+                    codigoEmpresa,
+                    areaEmpresa,
                     corte: corteEtiqueta,
-                    turno: corteEtiqueta.startsWith("AM") ? "AM" : "PM",
-                    totalContratos: 1,
-                    cantidadFolios: 1
+                    archivo: nombreArchivoGenerado,
+                    documentoOrigen: docActual.nombre || "",
+                    pdfUrl: pdfViajero,
+                    pdfDataUrl: pdfViajero,
+                    cuentaSi: 1,
+                    usuarioIndexo: usuarioQueIndexo,
+                    usuario_indexo: usuarioQueIndexo,
+                    fechaRegistro: ahora.toLocaleString(),
+                    horaRegistro: horaActualStr
                 };
-                controlTiempos.push(registroHoy);
-            }
-            guardarMemoriaIdx("control_tiempos", controlTiempos);
 
-            if (docActual && docActual.nombre) {
-                marcarDocumentoComoRetirado(docActual.nombre);
-            }
-            listaDeArchivos.splice(idxActivo, 1);
-            if (docActual && docActual.url) revocarUrlSiEsBlob(docActual.url);
-            listaDeArchivos = filtrarDocumentosNoRetirados(listaDeArchivos);
-            window.listaDeArchivos = listaDeArchivos;
-            if (st && typeof st.guardarListaArchivosSegura === "function") {
-                st.guardarListaArchivosSegura(listaDeArchivos, usuarioClaveActual);
-            }
-            limpiarBorradorFormulario(usuarioClaveActual);
-
-            if (listaDeArchivos.length > 0) {
-                indiceDocumentoActivo = Math.max(0, Math.min(idxActivo, listaDeArchivos.length - 1));
-                const siguienteDoc = listaDeArchivos[indiceDocumentoActivo];
-                if (st && typeof st.guardarDocumentoActivoEnCuarto === "function") {
-                    st.guardarDocumentoActivoEnCuarto(siguienteDoc.nombre, usuarioClaveActual);
+                if (typeof window.registrarTicketSiFila === "function") {
+                    window.registrarTicketSiFila(idUnicoFila, usuarioQueIndexo, nombreArchivoGenerado);
                 }
-                actualizarListaDocumentos();
-                await sincronizarEstadoConServidorAhora();
-                await mostrarEnVisor(siguienteDoc);
-            } else {
-                indiceDocumentoActivo = 0;
-                if (st && typeof st.claveDocActivoUsuario === "function") {
-                    borrarMemoriaIdx(st.claveDocActivoUsuario(usuarioClaveActual));
+                guardarRespaldoPdfEnDetalle(
+                    [idUnicoFila, nombreArchivoGenerado, docActual.nombre],
+                    pdfViajero,
+                    datosContrato
+                );
+                if (st && typeof st.acumularDocumentoEnLoteReporte === "function") {
+                    st.acumularDocumentoEnLoteReporte(datosContrato, nombreArchivoGenerado, corteEtiqueta);
                 }
-                actualizarListaDocumentos();
-                await limpiarEstadoEnServidor();
-                limpiarVisorCuartoVacio();
-            }
 
-            guardarControlTiemposEnServidor(fechaActualStr, registroHoy).catch(() => {});
-            sincronizarContadorSiDesdeServidor(usuarioClaveActual).catch(() => {});
+                const envioClienteOk = await guardarMetadataEnServidor(nombreArchivoGenerado, usuarioQueIndexo, idUnicoFila);
+                await sincronizarContadorSiDesdeServidor(usuarioClaveActual, { permitirBajar: false });
 
-            if (!envioClienteOk) {
-                console.warn(`⚠ Contrato en cola de reintento (${docActual.nombre}).`);
+                const contratosPrev = leerMemoriaIdx("contratos_indexados", []);
+                const registrosGuardados = Array.isArray(contratosPrev) ? [...contratosPrev] : [];
+                registrosGuardados.push(datosContrato);
+                guardarMemoriaIdx("contratos_indexados", registrosGuardados);
+                window.__CONTRATOS_INDEXADOS__ = registrosGuardados;
+
+                const tiemposPrev = leerMemoriaIdx("control_tiempos", []);
+                const controlTiempos = Array.isArray(tiemposPrev) ? [...tiemposPrev] : [];
+                let registroHoy = controlTiempos.find(c => c.fechaTurno && c.fechaTurno.includes(fechaActualStr) && c.corte === corteEtiqueta);
+
+                if (registroHoy) {
+                    registroHoy.totalContratos = (registroHoy.totalContratos || 0) + 1;
+                    registroHoy.cantidadFolios = registroHoy.totalContratos;
+                } else {
+                    registroHoy = {
+                        fechaTurno: `${fechaActualStr} - ${corteEtiqueta}`,
+                        corte: corteEtiqueta,
+                        turno: corteEtiqueta.startsWith("AM") ? "AM" : "PM",
+                        totalContratos: 1,
+                        cantidadFolios: 1
+                    };
+                    controlTiempos.push(registroHoy);
+                }
+                guardarMemoriaIdx("control_tiempos", controlTiempos);
+
+                if (docActual && docActual.nombre) {
+                    marcarDocumentoComoIndexado(docActual.nombre);
+                }
+                const indiceRealActual = listaDeArchivos.findIndex(
+                    d => d === docActual || (docActual?.nombre && d?.nombre === docActual.nombre)
+                );
+                if (indiceRealActual !== -1) {
+                    listaDeArchivos.splice(indiceRealActual, 1);
+                }
+                if (docActual && docActual.url) revocarUrlSiEsBlob(docActual.url);
+                listaDeArchivos = filtrarDocumentosNoRetirados(listaDeArchivos);
+                window.listaDeArchivos = listaDeArchivos;
+                if (st && typeof st.guardarListaArchivosSegura === "function") {
+                    st.guardarListaArchivosSegura(listaDeArchivos, usuarioClaveActual);
+                }
+                limpiarBorradorFormulario(usuarioClaveActual);
+                vaciarCamposFormularioEstricto();
+
+                if (listaDeArchivos.length > 0) {
+                    const baseIdx = indiceRealActual !== -1 ? indiceRealActual : idxActivo;
+                    indiceDocumentoActivo = Math.max(0, Math.min(baseIdx, listaDeArchivos.length - 1));
+                    const siguienteDoc = listaDeArchivos[indiceDocumentoActivo];
+                    if (st && typeof st.guardarDocumentoActivoEnCuarto === "function") {
+                        st.guardarDocumentoActivoEnCuarto(siguienteDoc.nombre, usuarioClaveActual);
+                    }
+                    actualizarListaDocumentos();
+                    await sincronizarEstadoConServidorAhora();
+                    await mostrarEnVisor(siguienteDoc);
+                } else {
+                    indiceDocumentoActivo = 0;
+                    if (st && typeof st.claveDocActivoUsuario === "function") {
+                        borrarMemoriaIdx(st.claveDocActivoUsuario(usuarioClaveActual));
+                    }
+                    actualizarListaDocumentos();
+                    await limpiarEstadoEnServidor();
+                    limpiarVisorCuartoVacio();
+                }
+
+                guardarControlTiemposEnServidor(fechaActualStr, registroHoy).catch(() => {});
+
+                if (!envioClienteOk) {
+                    console.warn(`⚠ Contrato en cola de reintento (${docActual.nombre}).`);
+                }
+            } finally {
+                enviosIndexacionEnCurso.delete(claveBloqueoDoc);
+                indexandoEnCurso = false;
+                setEstadoBotonesIndexar(false);
             }
         });
     });
