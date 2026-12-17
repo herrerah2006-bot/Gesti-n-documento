@@ -15,6 +15,33 @@ const SELECTOR_CAMPOS_FORM = "#formIndexacion input, #formIndexacion textarea, i
 const MAX_PDF_BYTES_ESTADO = 8 * 1024 * 1024;
 const st = window.IndexamientoStorage;
 const almacenIndexamientoMemoria = new Map();
+const documentosRetiradosEnSesion = new Set();
+
+function normalizarNombreDocIdx(nombre) {
+    return String(nombre || "").trim().toLowerCase();
+}
+
+function marcarDocumentoComoRetirado(nombreDoc) {
+    const clave = normalizarNombreDocIdx(nombreDoc);
+    if (clave) {
+        documentosRetiradosEnSesion.add(clave);
+    }
+}
+
+function permitirDocumentoReimportado(nombreDoc) {
+    const clave = normalizarNombreDocIdx(nombreDoc);
+    if (clave) {
+        documentosRetiradosEnSesion.delete(clave);
+    }
+}
+
+function filtrarDocumentosNoRetirados(docs) {
+    if (!Array.isArray(docs)) return [];
+    return docs.filter((doc) => {
+        if (!doc || !doc.nombre) return false;
+        return !documentosRetiradosEnSesion.has(normalizarNombreDocIdx(doc.nombre));
+    });
+}
 
 function obtenerUrlBaseApiIdx() {
     if (typeof obtenerUrlBaseBackend === "function") {
@@ -102,8 +129,7 @@ function recolectarBorradorFormularioActual() {
 
 function construirPayloadEstadoServidor() {
     const docActivo = obtenerDocumentoActivoEnPantalla();
-    const colaSerializada = (Array.isArray(listaDeArchivos) ? listaDeArchivos : [])
-        .filter((doc) => doc && doc.nombre)
+    const colaSerializada = filtrarDocumentosNoRetirados(listaDeArchivos)
         .map((doc) => {
             const pdfData = typeof doc.pdfDataUrl === "string" && doc.pdfDataUrl.startsWith("data:application/pdf")
                 ? doc.pdfDataUrl
@@ -117,9 +143,13 @@ function construirPayloadEstadoServidor() {
             };
         });
 
+    const activoValido = docActivo && docActivo.nombre && !documentosRetiradosEnSesion.has(normalizarNombreDocIdx(docActivo.nombre))
+        ? String(docActivo.nombre).trim()
+        : (colaSerializada[0]?.nombre || "");
+
     return {
         cola: colaSerializada,
-        documentoActivo: docActivo?.nombre ? String(docActivo.nombre).trim() : "",
+        documentoActivo: activoValido,
         borrador: recolectarBorradorFormularioActual(),
     };
 }
@@ -193,10 +223,44 @@ async function limpiarEstadoEnServidor() {
     }
 }
 
+function aplicarValorContadorSiEnUi(usuarioClave, totalValor) {
+    const seguro = Math.max(0, Number(totalValor) || 0);
+    contadorSiActual = seguro;
+    window.contadorSiActual = seguro;
+    guardarContadorSiPorClave(usuarioClave, seguro);
+
+    const contadorSiEl = document.getElementById("contadorSi");
+    if (contadorSiEl) {
+        contadorSiEl.innerText = String(seguro);
+    }
+    if (typeof window.renderizarContadorSiCuarto === "function") {
+        window.renderizarContadorSiCuarto(usuarioClave);
+    }
+}
+
 async function sincronizarContadorSiDesdeServidor(usuarioClave = obtenerClaveUsuarioSiActual()) {
     const baseUrl = obtenerUrlBaseApiIdx();
-    const claveObjetivo = normalizarClaveActorSi(usuarioClave).toLowerCase();
+    const usuarioLimpio = String(usuarioClave || "").trim();
+    const claveObjetivo = normalizarClaveActorSi(usuarioLimpio).toLowerCase();
     if (!baseUrl || !claveObjetivo) return;
+
+    try {
+        const respUsuario = await fetch(
+            `${baseUrl}/api/usuarios/contador-si?usuario=${encodeURIComponent(usuarioLimpio)}`,
+            {
+                method: "GET",
+                credentials: "include",
+            }
+        );
+        if (respUsuario.ok) {
+            const dataUsuario = await respUsuario.json().catch(() => null);
+            const rawContador = dataUsuario?.contador_si ?? dataUsuario?.contadorSi ?? dataUsuario?.usuario?.contador_si;
+            if (rawContador !== undefined && rawContador !== null && Number.isFinite(Number(rawContador))) {
+                aplicarValorContadorSiEnUi(usuarioLimpio, Number(rawContador));
+                return;
+            }
+        }
+    } catch (_) {}
 
     try {
         const resp = await fetch(`${baseUrl}/api/clientes?limit=500`, {
@@ -214,17 +278,7 @@ async function sincronizarContadorSiDesdeServidor(usuarioClave = obtenerClaveUsu
             return autor && autor === claveObjetivo;
         }).length;
 
-        contadorSiActual = totalUsuario;
-        window.contadorSiActual = totalUsuario;
-        guardarContadorSiPorClave(usuarioClave, totalUsuario);
-
-        const contadorSiEl = document.getElementById("contadorSi");
-        if (contadorSiEl) {
-            contadorSiEl.innerText = String(totalUsuario);
-        }
-        if (typeof window.renderizarContadorSiCuarto === "function") {
-            window.renderizarContadorSiCuarto(usuarioClave);
-        }
+        aplicarValorContadorSiEnUi(usuarioLimpio, totalUsuario);
     } catch (_) {}
 }
 
@@ -567,6 +621,7 @@ async function borrarTodaLaColaDocumentos() {
     }
 
     listaDeArchivos.forEach(doc => {
+        if (doc && doc.nombre) marcarDocumentoComoRetirado(doc.nombre);
         if (doc && doc.url) revocarUrlSiEsBlob(doc.url);
     });
 
@@ -595,12 +650,18 @@ async function eliminarDocumentoDeCola(indice) {
     const docEliminado = listaDeArchivos[indice];
     const eraActivo = indice === indiceDocumentoActivo;
 
+    if (docEliminado && docEliminado.nombre) {
+        marcarDocumentoComoRetirado(docEliminado.nombre);
+    }
+
     listaDeArchivos.splice(indice, 1);
     if (docEliminado && docEliminado.url) {
         revocarUrlSiEsBlob(docEliminado.url);
     }
 
-    window.listaDeArchivos = listaDeArchivos;
+    window.listaDeArchivos = filtrarDocumentosNoRetirados(listaDeArchivos);
+    listaDeArchivos = window.listaDeArchivos;
+
     const usuarioClaveActual = obtenerClaveUsuarioSiActual();
     if (st && typeof st.guardarListaArchivosSegura === "function") {
         st.guardarListaArchivosSegura(listaDeArchivos, usuarioClaveActual);
@@ -628,7 +689,7 @@ async function eliminarDocumentoDeCola(indice) {
         st.guardarDocumentoActivoEnCuarto(docSiguiente.nombre, usuarioClaveActual);
     }
     actualizarListaDocumentos();
-    programarSincronizacionEstadoServidor(100);
+    await sincronizarEstadoConServidorAhora();
 
     if (eraActivo || !document.getElementById("nombreDocumentoVisor")?.innerText) {
         await mostrarEnVisor(docSiguiente);
@@ -656,32 +717,38 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
 
     let candidatosCola = Array.isArray(archivosGuardados) ? [...archivosGuardados] : [];
 
-    if (estadoServidor && Array.isArray(estadoServidor.cola) && estadoServidor.cola.length > 0) {
+    if (estadoServidor && Array.isArray(estadoServidor.cola)) {
+        const colaSrvFiltrada = filtrarDocumentosNoRetirados(estadoServidor.cola);
         const mapaLocalPorNombre = new Map(
-            candidatosCola.map((d) => [String(d?.nombre || "").trim(), d])
+            filtrarDocumentosNoRetirados(candidatosCola).map((d) => [String(d?.nombre || "").trim(), d])
         );
-        candidatosCola = estadoServidor.cola.map((itemSrv) => {
-            const nombre = String(itemSrv?.nombre || "").trim();
-            const local = mapaLocalPorNombre.get(nombre) || {};
-            const pdfSrv = typeof itemSrv.pdfDataUrl === "string" && itemSrv.pdfDataUrl.startsWith("data:application/pdf")
-                ? itemSrv.pdfDataUrl
-                : "";
-            let urlResuelta = pdfSrv || (local.url && !String(local.url).startsWith("blob:") ? local.url : "") || itemSrv.url || "";
-            if (!urlResuelta && itemSrv.driveId) {
-                urlResuelta = `${baseUrl}/api/drive/archivo/${encodeURIComponent(itemSrv.driveId)}`;
-            }
-            return {
-                ...local,
-                nombre,
-                origen: itemSrv.origen || local.origen || "local",
-                driveId: itemSrv.driveId || local.driveId,
-                pdfDataUrl: pdfSrv || local.pdfDataUrl || undefined,
-                url: urlResuelta,
-            };
-        });
+
+        if (colaSrvFiltrada.length > 0) {
+            candidatosCola = colaSrvFiltrada.map((itemSrv) => {
+                const nombre = String(itemSrv?.nombre || "").trim();
+                const local = mapaLocalPorNombre.get(nombre) || {};
+                const pdfSrv = typeof itemSrv.pdfDataUrl === "string" && itemSrv.pdfDataUrl.startsWith("data:application/pdf")
+                    ? itemSrv.pdfDataUrl
+                    : "";
+                let urlResuelta = pdfSrv || (local.url && !String(local.url).startsWith("blob:") ? local.url : "") || itemSrv.url || "";
+                if (!urlResuelta && itemSrv.driveId) {
+                    urlResuelta = `${baseUrl}/api/drive/archivo/${encodeURIComponent(itemSrv.driveId)}`;
+                }
+                return {
+                    ...local,
+                    nombre,
+                    origen: itemSrv.origen || local.origen || "local",
+                    driveId: itemSrv.driveId || local.driveId,
+                    pdfDataUrl: pdfSrv || local.pdfDataUrl || undefined,
+                    url: urlResuelta,
+                };
+            });
+        } else if (estadoServidor.cola.length === 0) {
+            candidatosCola = [];
+        }
     }
 
-    listaDeArchivos = candidatosCola;
+    listaDeArchivos = filtrarDocumentosNoRetirados(candidatosCola);
 
     for (let i = 0; i < listaDeArchivos.length; i++) {
         const doc = listaDeArchivos[i];
@@ -698,6 +765,9 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
     }
 
     window.listaDeArchivos = listaDeArchivos;
+    if (st && typeof st.guardarListaArchivosSegura === "function") {
+        st.guardarListaArchivosSegura(listaDeArchivos, usuarioClave);
+    }
 
     const borradorServidor =
         estadoServidor && estadoServidor.borrador && typeof estadoServidor.borrador === "object"
@@ -727,7 +797,7 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
     await sincronizarContadorSiDesdeServidor(usuarioClave);
 
     if (listaDeArchivos.length > 0) {
-        const docActivoNombre =
+        const docActivoCandidato =
             (estadoServidor && estadoServidor.documentoActivo) ||
             (st && typeof st.obtenerDocumentoActivoEnCuarto === "function"
                 ? st.obtenerDocumentoActivoEnCuarto(usuarioClave)
@@ -737,6 +807,9 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
                         : `doc_activo_${usuarioClave}`,
                     ""
                 ));
+        const docActivoNombre = documentosRetiradosEnSesion.has(normalizarNombreDocIdx(docActivoCandidato))
+            ? listaDeArchivos[0].nombre
+            : docActivoCandidato;
         const idxEncontrado = listaDeArchivos.findIndex(d => d.nombre === docActivoNombre);
         indiceDocumentoActivo = idxEncontrado !== -1 ? idxEncontrado : 0;
         const objetivo = listaDeArchivos[indiceDocumentoActivo];
@@ -813,9 +886,11 @@ async function agregarArchivosALaCola(items, mapearItem) {
                     );
                 }
 
+                permitirDocumentoReimportado(nombreActual);
                 const nuevoDoc = await mapearItem(itemActual, usuarioActual);
                 if (!esTokenVigente(token)) return;
                 if (!nuevoDoc) continue;
+                permitirDocumentoReimportado(nuevoDoc.nombre);
                 listaDeArchivos.push(nuevoDoc);
                 indiceDocumentoActivo = listaDeArchivos.length - 1;
                 if (st && typeof st.guardarDocumentoActivoEnCuarto === "function") {
@@ -878,6 +953,7 @@ window.importarDocumentosDesdeDrive = async function (documentosEntrantes) {
     await agregarArchivosALaCola(listaEntrante, async (item, usuarioActual) => {
         if (!item) return null;
         const nombrePdf = String(item.nombre || item.name || "documento_drive.pdf").trim();
+        permitirDocumentoReimportado(nombrePdf);
         const driveId = item.id || item.fileId || "";
         let urlDoc = item.url || item.downloadUrl || item.webContentLink || "";
         let pdfDataUrl = "";
@@ -1066,7 +1142,6 @@ document.addEventListener("DOMContentLoaded", async () => {
             if (typeof window.incrementarContadorSi === "function") {
                 window.incrementarContadorSi(usuarioClaveActual);
             }
-            await sincronizarContadorSiDesdeServidor(usuarioClaveActual);
 
             const contratosPrev = leerMemoriaIdx("contratos_indexados", []);
             const registrosGuardados = Array.isArray(contratosPrev) ? [...contratosPrev] : [];
@@ -1092,10 +1167,13 @@ document.addEventListener("DOMContentLoaded", async () => {
                 controlTiempos.push(registroHoy);
             }
             guardarMemoriaIdx("control_tiempos", controlTiempos);
-            await guardarControlTiemposEnServidor(fechaActualStr, registroHoy);
 
-            const [eliminado] = listaDeArchivos.splice(idxActivo, 1);
-            if (eliminado && eliminado.url) revocarUrlSiEsBlob(eliminado.url);
+            if (docActual && docActual.nombre) {
+                marcarDocumentoComoRetirado(docActual.nombre);
+            }
+            listaDeArchivos.splice(idxActivo, 1);
+            if (docActual && docActual.url) revocarUrlSiEsBlob(docActual.url);
+            listaDeArchivos = filtrarDocumentosNoRetirados(listaDeArchivos);
             window.listaDeArchivos = listaDeArchivos;
             if (st && typeof st.guardarListaArchivosSegura === "function") {
                 st.guardarListaArchivosSegura(listaDeArchivos, usuarioClaveActual);
@@ -1103,7 +1181,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             limpiarBorradorFormulario(usuarioClaveActual);
 
             if (listaDeArchivos.length > 0) {
-                if (indiceDocumentoActivo >= listaDeArchivos.length) indiceDocumentoActivo = 0;
+                indiceDocumentoActivo = Math.max(0, Math.min(idxActivo, listaDeArchivos.length - 1));
                 const siguienteDoc = listaDeArchivos[indiceDocumentoActivo];
                 if (st && typeof st.guardarDocumentoActivoEnCuarto === "function") {
                     st.guardarDocumentoActivoEnCuarto(siguienteDoc.nombre, usuarioClaveActual);
@@ -1121,10 +1199,11 @@ document.addEventListener("DOMContentLoaded", async () => {
                 limpiarVisorCuartoVacio();
             }
 
-            if (envioClienteOk) {
-                alert(`✔ Contrato indexado (${docActual.nombre}) y confirmado en servidor (${corteEtiqueta}).`);
-            } else {
-                alert(`⚠ Contrato guardado localmente y en cola de reintento (${docActual.nombre}). Se enviará automáticamente al servidor.`);
+            guardarControlTiemposEnServidor(fechaActualStr, registroHoy).catch(() => {});
+            sincronizarContadorSiDesdeServidor(usuarioClaveActual).catch(() => {});
+
+            if (!envioClienteOk) {
+                console.warn(`⚠ Contrato en cola de reintento (${docActual.nombre}).`);
             }
         });
     });
@@ -1141,6 +1220,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             }
 
             await agregarArchivosALaCola(archivos, async (archivo, usuarioActual) => {
+                permitirDocumentoReimportado(archivo.name);
                 if (st && typeof st.guardarPdfCuartoUsuario === "function") {
                     await st.guardarPdfCuartoUsuario(archivo, usuarioActual);
                 }

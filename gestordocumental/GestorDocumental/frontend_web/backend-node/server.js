@@ -226,6 +226,7 @@ async function obtenerSesionDesdeBase(req) {
     CACHE_SESIONES.delete(claveUsuario);
     return null;
   }
+
   const fila = rows[0];
   const rolLimpio = String(fila.rol || '').trim().toLowerCase();
   if (Number(fila.activo) !== 1 || !ROLES_VALIDOS.has(rolLimpio)) {
@@ -414,6 +415,44 @@ function normalizarEntero(valor, porDefecto = 0) {
   return Number.isNaN(num) ? porDefecto : num;
 }
 
+async function ajustarContadorSiUsuario(usuarioCedula, delta) {
+  const usuarioLimpio = String(usuarioCedula || '').trim();
+  const paso = normalizarEntero(delta, 0);
+  if (!usuarioLimpio || !paso) return null;
+
+  if (paso > 0) {
+    await conTimeout(
+      pool.query(
+        'UPDATE usuarios SET contador_si = COALESCE(contador_si, 0) + ? WHERE usuario_cedula = ?',
+        [paso, usuarioLimpio]
+      ),
+      12000,
+      'Timeout al incrementar contador_si en MySQL.'
+    );
+  } else {
+    const resta = Math.abs(paso);
+    await conTimeout(
+      pool.query(
+        'UPDATE usuarios SET contador_si = GREATEST(0, COALESCE(contador_si, 0) - ?) WHERE usuario_cedula = ?',
+        [resta, usuarioLimpio]
+      ),
+      12000,
+      'Timeout al descontar contador_si en MySQL.'
+    );
+  }
+
+  const [rows] = await conTimeout(
+    pool.query(
+      'SELECT usuario_cedula, contador_si FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
+      [usuarioLimpio]
+    ),
+    10000,
+    'Timeout al consultar contador_si actualizado.'
+  );
+
+  return rows[0] ? Number(rows[0].contador_si || 0) : null;
+}
+
 // Soporta GOOGLE_CREDENTIALS_JSON (ideal para nube) o archivo service-account.json
 function crearClienteDrive() {
   if (clienteDriveCache) {
@@ -592,13 +631,59 @@ app.delete('/api/indexamiento/estado', exigirSesionEnBase, (req, res) => {
   });
 });
 
+// Consulta directa del contador SI persistido en MySQL para el usuario en sesión
+app.get('/api/usuarios/contador-si', exigirSesionEnBase, async (req, res) => {
+  const solicitado = String(req.query?.usuario || '').trim();
+  const esAdmin = String(req.sesion?.rol || '').toLowerCase() === 'administrador';
+  const objetivo = esAdmin && solicitado ? solicitado : String(req.sesion?.usuario || '').trim();
+
+  if (!objetivo) {
+    return res.status(400).json({
+      status: 'error',
+      mensaje: 'Usuario no especificado.',
+    });
+  }
+
+  try {
+    const [rows] = await conTimeout(
+      pool.query(
+        'SELECT usuario_cedula, COALESCE(contador_si, 0) AS contador_si FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
+        [objetivo]
+      ),
+      10000,
+      'Timeout al consultar contador_si en MySQL.'
+    );
+
+    if (!rows.length) {
+      return res.status(404).json({
+        status: 'error',
+        mensaje: 'Usuario no encontrado.',
+      });
+    }
+
+    const valor = Math.max(0, normalizarEntero(rows[0].contador_si, 0));
+    return res.status(200).json({
+      status: 'success',
+      usuario_cedula: String(rows[0].usuario_cedula || '').trim(),
+      contador_si: valor,
+      contadorSi: valor,
+    });
+  } catch (err) {
+    console.error('❌ [GET /api/usuarios/contador-si] Error:', err);
+    return res.status(500).json({
+      status: 'error',
+      mensaje: 'Error al consultar contador_si en MySQL.',
+    });
+  }
+});
+
 // 0. Usuarios: devuelve el usuario y rol de la sesión activa para la vista
 app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
   console.log('👥 [GET /api/usuarios] Consultando usuario de sesión activa en MySQL...');
   try {
     const [rows] = await conTimeout(
       pool.query(
-        'SELECT id, usuario_cedula, rol, activo, debe_cambiar_clave, fecha_creacion FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
+        'SELECT id, usuario_cedula, rol, activo, debe_cambiar_clave, COALESCE(contador_si, 0) AS contador_si, fecha_creacion FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
         [req.sesion.usuario]
       ),
       12000,
@@ -621,6 +706,7 @@ app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
       rol: String(fila.rol || '').trim().toLowerCase(),
       activo: Number(fila.activo),
       debe_cambiar_clave: Number(fila.debe_cambiar_clave),
+      contador_si: Math.max(0, normalizarEntero(fila.contador_si, 0)),
       fecha_creacion: fila.fecha_creacion,
     };
 
@@ -657,7 +743,7 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
 
     const [result] = await conTimeout(
       pool.query(
-        'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave) VALUES (?, ?, ?, ?, ?, 0)',
+        'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave, contador_si) VALUES (?, ?, ?, ?, ?, 0, 0)',
         [usuarioCedula, correoFinal, hashClave, rol, activo]
       ),
       12000,
@@ -673,6 +759,7 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
       contrasena: censurarValor(),
       rol,
       activo,
+      contador_si: 0,
     });
   } catch (err) {
     console.error('❌ [POST /api/usuarios] Error al crear usuario:', err);
@@ -1092,7 +1179,7 @@ app.post('/api/usuarios/activar', async (req, res) => {
 
     await conTimeout(
       pool.query(
-        'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave) VALUES (?, ?, ?, ?, 1, 1)',
+        'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave, contador_si) VALUES (?, ?, ?, ?, 1, 1, 0)',
         [solicitud.usuarioAsignado, solicitud.correo, hashTemporal, solicitud.rol]
       ),
       12000,
@@ -1357,10 +1444,13 @@ app.post('/api/clientes', exigirSesionEnBase, exigirRol(['administrador', 'usuar
       'Timeout al guardar documento en MySQL.'
     );
 
+    const nuevoContadorSi = await ajustarContadorSiUsuario(usuarioIndexo, 1);
+
     console.log(`✔ [POST /api/clientes] Documento "${body.nroContrato || ''}" guardado en MySQL con ID ${result.insertId}.`);
     return res.status(200).json({
       status: 'success',
       id: result.insertId,
+      contador_si: nuevoContadorSi,
       message: 'Documento indexado y guardado en MySQL con éxito',
     });
   } catch (err) {
@@ -1445,11 +1535,12 @@ app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 
 
   try {
     const [docRows] = await conTimeout(
-      pool.query('SELECT fecha_proceso FROM documentos WHERE id = ? LIMIT 1', [id]),
+      pool.query('SELECT fecha_proceso, usuario_indexo FROM documentos WHERE id = ? LIMIT 1', [id]),
       12000,
       'Timeout al consultar documento antes de eliminar.'
     );
     const fechaDoc = docRows?.[0]?.fecha_proceso ? String(docRows[0].fecha_proceso).trim() : '';
+    const usuarioDueno = docRows?.[0]?.usuario_indexo ? String(docRows[0].usuario_indexo).trim() : '';
 
     const [result] = await conTimeout(
       pool.query('DELETE FROM documentos WHERE id = ?', [id]),
@@ -1462,6 +1553,8 @@ app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 
         mensaje: `No existe el documento con ID ${id} en MySQL.`,
       });
     }
+
+    const nuevoContadorSi = usuarioDueno ? await ajustarContadorSiUsuario(usuarioDueno, -1) : null;
 
     let targetRows = [];
     if (fechaDoc) {
@@ -1501,6 +1594,7 @@ app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 
     console.log(`✔ [DELETE /api/clientes/${id}] Documento eliminado de MySQL.`);
     return res.status(200).json({
       status: 'success',
+      contador_si: nuevoContadorSi,
       mensaje: 'Documento eliminado de MySQL y contador descontado correctamente.',
     });
   } catch (err) {
