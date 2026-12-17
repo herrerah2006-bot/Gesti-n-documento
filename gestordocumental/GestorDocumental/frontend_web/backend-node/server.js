@@ -1488,16 +1488,16 @@ app.post('/api/control-tiempos', exigirSesionEnBase, exigirRol(['administrador',
     const [result] = await conTimeout(
       pool.query(
         `INSERT INTO control_tiempos
-          (fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2, hora_inicio_2, hora_fin_2, horas_por_porcentaje, horas_por_proceso, total_horas, fecha_creacion)
+          (fecha_turno, cantidad_1, hora_inicio_1, hora_fin_1, cantidad_2, hora_inicio_2, hora_fin_2, horas_porcentaje, horas_por_proceso, total_horas, fecha_creacion)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
           cantidad_1 = VALUES(cantidad_1),
           hora_inicio_1 = VALUES(hora_inicio_1),
-          hora_fin_1 = VALUES(hora_fin_1),
+          hora_fin_1 = VALUES(hora_inicio_1),
           cantidad_2 = cantidad_2 + VALUES(cantidad_2),
           hora_inicio_2 = VALUES(hora_inicio_2),
           hora_fin_2 = VALUES(hora_fin_2),
-          horas_por_porcentaje = VALUES(horas_por_porcentaje),
+          horas_porcentaje = VALUES(horas_porcentaje),
           horas_por_proceso = VALUES(horas_por_proceso),
           total_horas = VALUES(total_horas)`,
         [
