@@ -25,6 +25,7 @@ const NOMBRE_COOKIE_SESION = 'gd_session';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update(`${CORREO_ADMIN_DESTINO}|${process.env.DB_PASSWORD || 'gd_secret_key'}`).digest('hex');
 const ROLES_VALIDOS = new Set(['administrador', 'usuario', 'lector']);
 const BCRYPT_ROUNDS = 10;
+const MAX_PDF_DATA_URL_CHARS = 12_000_000;
 
 const SOLICITUDES_PENDIENTES = new Map();
 const CACHE_SESIONES = new Map();
@@ -79,8 +80,8 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
 const usarSsl = process.env.DB_SSL === 'true' || Boolean(process.env.DB_HOST && process.env.DB_HOST.includes('aivencloud.com'));
 
@@ -530,15 +531,38 @@ app.get('/api/indexamiento/estado', exigirSesionEnBase, (req, res) => {
 app.put('/api/indexamiento/estado', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), (req, res) => {
   const usuario = String(req.sesion?.usuario || '').trim();
   const body = req.body || {};
+  const anterior = ESTADO_INDEX_POR_USUARIO.get(usuario);
+  const mapaAnteriores = new Map(
+    Array.isArray(anterior?.cola)
+      ? anterior.cola.map((d) => [String(d?.nombre || '').trim(), d])
+      : []
+  );
 
   const colaLimpia = Array.isArray(body.cola)
     ? body.cola
-        .map((doc) => ({
-          nombre: String(doc?.nombre || '').trim(),
-          origen: String(doc?.origen || 'local').trim(),
-          driveId: doc?.driveId ? String(doc.driveId).trim() : undefined,
-          url: doc?.url && !String(doc.url).startsWith('blob:') ? String(doc.url).trim() : '',
-        }))
+        .map((doc) => {
+          const nombre = String(doc?.nombre || '').trim();
+          const previo = mapaAnteriores.get(nombre);
+          const urlRaw = doc?.url && !String(doc.url).startsWith('blob:')
+            ? String(doc.url).trim()
+            : (previo?.url && !String(previo.url).startsWith('blob:') ? String(previo.url).trim() : '');
+
+          const pdfCandidato = typeof doc?.pdfDataUrl === 'string' && doc.pdfDataUrl.startsWith('data:application/pdf')
+            ? doc.pdfDataUrl
+            : (typeof previo?.pdfDataUrl === 'string' && previo.pdfDataUrl.startsWith('data:application/pdf')
+                ? previo.pdfDataUrl
+                : '');
+
+          const pdfSeguro = pdfCandidato.length <= MAX_PDF_DATA_URL_CHARS ? pdfCandidato : '';
+
+          return {
+            nombre,
+            origen: String(doc?.origen || previo?.origen || 'local').trim(),
+            driveId: doc?.driveId ? String(doc.driveId).trim() : previo?.driveId,
+            url: urlRaw,
+            pdfDataUrl: pdfSeguro,
+          };
+        })
         .filter((d) => d.nombre)
     : [];
 

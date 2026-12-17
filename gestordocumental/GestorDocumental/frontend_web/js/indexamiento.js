@@ -12,6 +12,7 @@ const CLAVE_RESPALDO_PDF_REPORTES = "respaldo_pdf_reportes";
 window.CLAVE_SI_POR_FILA = window.CLAVE_SI_POR_FILA || "si_por_fila";
 const CLAVE_SI_POR_FILA_LOCAL = window.CLAVE_SI_POR_FILA;
 const SELECTOR_CAMPOS_FORM = "#formIndexacion input, #formIndexacion textarea, input[id*='fecha'], input[id*='nro'], input[id*='nombre'], input[id*='observaciones'], input[id*='codigo'], input[id*='area']";
+const MAX_PDF_BYTES_ESTADO = 8 * 1024 * 1024;
 const st = window.IndexamientoStorage;
 const almacenIndexamientoMemoria = new Map();
 
@@ -36,6 +37,16 @@ function guardarMemoriaIdx(clave, valor) {
 
 function borrarMemoriaIdx(clave) {
     return almacenIndexamientoMemoria.delete(clave);
+}
+
+function archivoBlobADataUrl(blob) {
+    return new Promise((resolve) => {
+        if (!(blob instanceof Blob)) return resolve("");
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+        reader.onerror = () => resolve("");
+        reader.readAsDataURL(blob);
+    });
 }
 
 function obtenerSesionActivaIdx() {
@@ -93,12 +104,18 @@ function construirPayloadEstadoServidor() {
     const docActivo = obtenerDocumentoActivoEnPantalla();
     const colaSerializada = (Array.isArray(listaDeArchivos) ? listaDeArchivos : [])
         .filter((doc) => doc && doc.nombre)
-        .map((doc) => ({
-            nombre: String(doc.nombre).trim(),
-            origen: String(doc.origen || (doc.driveId ? "drive" : "local")).trim(),
-            driveId: doc.driveId ? String(doc.driveId).trim() : undefined,
-            url: doc.url && !String(doc.url).startsWith("blob:") ? String(doc.url).trim() : "",
-        }));
+        .map((doc) => {
+            const pdfData = typeof doc.pdfDataUrl === "string" && doc.pdfDataUrl.startsWith("data:application/pdf")
+                ? doc.pdfDataUrl
+                : (typeof doc.url === "string" && doc.url.startsWith("data:application/pdf") ? doc.url : "");
+            return {
+                nombre: String(doc.nombre).trim(),
+                origen: String(doc.origen || (doc.driveId ? "drive" : "local")).trim(),
+                driveId: doc.driveId ? String(doc.driveId).trim() : undefined,
+                url: doc.url && !String(doc.url).startsWith("blob:") ? String(doc.url).trim() : "",
+                pdfDataUrl: pdfData || undefined,
+            };
+        });
 
     return {
         cola: colaSerializada,
@@ -453,7 +470,10 @@ function revocarUrlSiEsBlob(url) {
 }
 
 async function prepararPdfParaViaje(doc, usuarioClave) {
-    let urlOrigen = (doc && doc.url) ? String(doc.url) : "";
+    let urlOrigen = (doc && doc.pdfDataUrl)
+        ? String(doc.pdfDataUrl)
+        : ((doc && doc.url) ? String(doc.url) : "");
+
     if ((!urlOrigen || urlOrigen.startsWith("blob:")) && doc && doc.nombre && typeof st?.obtenerUrlPdfCuartoUsuario === "function") {
         try {
             const urlDb = await st.obtenerUrlPdfCuartoUsuario(doc.nombre, usuarioClave);
@@ -470,12 +490,7 @@ async function prepararPdfParaViaje(doc, usuarioClave) {
         if (!blob || blob.size === 0) {
             return urlOrigen.startsWith("blob:") ? "" : urlOrigen;
         }
-        return await new Promise((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
-            reader.onerror = () => resolve(urlOrigen.startsWith("blob:") ? "" : urlOrigen);
-            reader.readAsDataURL(blob);
-        });
+        return await archivoBlobADataUrl(blob);
     } catch (_) {
         return urlOrigen.startsWith("blob:") ? "" : urlOrigen;
     }
@@ -648,7 +663,10 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
         candidatosCola = estadoServidor.cola.map((itemSrv) => {
             const nombre = String(itemSrv?.nombre || "").trim();
             const local = mapaLocalPorNombre.get(nombre) || {};
-            let urlResuelta = local.url || itemSrv.url || "";
+            const pdfSrv = typeof itemSrv.pdfDataUrl === "string" && itemSrv.pdfDataUrl.startsWith("data:application/pdf")
+                ? itemSrv.pdfDataUrl
+                : "";
+            let urlResuelta = pdfSrv || (local.url && !String(local.url).startsWith("blob:") ? local.url : "") || itemSrv.url || "";
             if (!urlResuelta && itemSrv.driveId) {
                 urlResuelta = `${baseUrl}/api/drive/archivo/${encodeURIComponent(itemSrv.driveId)}`;
             }
@@ -657,6 +675,7 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
                 nombre,
                 origen: itemSrv.origen || local.origen || "local",
                 driveId: itemSrv.driveId || local.driveId,
+                pdfDataUrl: pdfSrv || local.pdfDataUrl || undefined,
                 url: urlResuelta,
             };
         });
@@ -672,6 +691,8 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
                 : "";
             if (urlDb) {
                 listaDeArchivos[i] = { ...doc, url: urlDb };
+            } else if (doc.pdfDataUrl) {
+                listaDeArchivos[i] = { ...doc, url: doc.pdfDataUrl };
             }
         }
     }
@@ -823,7 +844,7 @@ async function agregarArchivosALaCola(items, mapearItem) {
             st.guardarListaArchivosSegura(listaDeArchivos, usuarioActual);
         }
         actualizarListaDocumentos();
-        programarSincronizacionEstadoServidor(100);
+        await sincronizarEstadoConServidorAhora();
         await pausaBreve(90);
         if (!esTokenVigente(token)) return;
         await mostrarEnVisor(ultimoDocCargado);
@@ -859,6 +880,7 @@ window.importarDocumentosDesdeDrive = async function (documentosEntrantes) {
         const nombrePdf = String(item.nombre || item.name || "documento_drive.pdf").trim();
         const driveId = item.id || item.fileId || "";
         let urlDoc = item.url || item.downloadUrl || item.webContentLink || "";
+        let pdfDataUrl = "";
 
         if (item.blob instanceof Blob) {
             const archivoFile = new File([item.blob], nombrePdf, {
@@ -867,15 +889,19 @@ window.importarDocumentosDesdeDrive = async function (documentosEntrantes) {
             if (st && typeof st.guardarPdfCuartoUsuario === "function") {
                 await st.guardarPdfCuartoUsuario(archivoFile, usuarioActual);
             }
+            if (item.blob.size <= MAX_PDF_BYTES_ESTADO) {
+                pdfDataUrl = await archivoBlobADataUrl(item.blob);
+            }
             urlDoc = URL.createObjectURL(item.blob);
         } else if (!urlDoc && driveId) {
             urlDoc = `${baseUrl}/api/drive/archivo/${encodeURIComponent(driveId)}`;
         }
 
-        if (!urlDoc) return null;
+        if (!urlDoc && !pdfDataUrl) return null;
         return {
             nombre: nombrePdf,
             url: urlDoc,
+            pdfDataUrl: pdfDataUrl || undefined,
             origen: "drive",
             driveId: driveId || undefined
         };
@@ -1118,7 +1144,13 @@ document.addEventListener("DOMContentLoaded", async () => {
                 if (st && typeof st.guardarPdfCuartoUsuario === "function") {
                     await st.guardarPdfCuartoUsuario(archivo, usuarioActual);
                 }
-                return { nombre: archivo.name, url: URL.createObjectURL(archivo) };
+                const dataUrl = archivo.size <= MAX_PDF_BYTES_ESTADO ? await archivoBlobADataUrl(archivo) : "";
+                return {
+                    nombre: archivo.name,
+                    url: URL.createObjectURL(archivo),
+                    pdfDataUrl: dataUrl || undefined,
+                    origen: "local",
+                };
             });
 
             inputArchivoPdf.value = "";
@@ -1278,7 +1310,7 @@ async function mostrarEnVisor(doc) {
     await pausaBreve(90);
     if (!esTokenVigente(token)) return;
 
-    let urlVisor = doc.url || "";
+    let urlVisor = doc.pdfDataUrl || doc.url || "";
     if ((!urlVisor || urlVisor.startsWith("blob:")) && doc.nombre && typeof st?.obtenerUrlPdfCuartoUsuario === "function") {
         try {
             const urlDb = await st.obtenerUrlPdfCuartoUsuario(doc.nombre, usuarioClave);
