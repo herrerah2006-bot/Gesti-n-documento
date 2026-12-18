@@ -9,6 +9,7 @@ const { google } = require('googleapis');
 const bcrypt = require('bcrypt');
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
 
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://gestor-documental-teal.vercel.app';
@@ -175,7 +176,11 @@ function parsearCookies(req) {
     if (idx > -1) {
       const clave = parte.slice(0, idx).trim();
       const valor = parte.slice(idx + 1).trim();
-      cookies[clave] = decodeURIComponent(valor);
+      try {
+        cookies[clave] = decodeURIComponent(valor);
+      } catch (_) {
+        cookies[clave] = valor;
+      }
     }
   });
   return cookies;
