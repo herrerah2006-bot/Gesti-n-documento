@@ -18,7 +18,7 @@ const MAILJET_SECRET_KEY = process.env.MAILJET_SECRET_KEY || '';
 const MAILJET_FROM_EMAIL = process.env.MAILJET_FROM_EMAIL || CORREO_ADMIN_DESTINO;
 const MAILJET_FROM_NAME = process.env.MAILJET_FROM_NAME || 'Centro de Gestión Documental';
 const MAX_ADMINISTRADORES = 3;
-const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
+const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
 const TTL_CACHE_SESION_MS = 5000;
 const NOMBRE_COOKIE_SESION = 'gd_session';
@@ -30,6 +30,7 @@ const MAX_PDF_DATA_URL_CHARS = 12_000_000;
 const SOLICITUDES_PENDIENTES = new Map();
 const CACHE_SESIONES = new Map();
 const ESTADO_INDEX_POR_USUARIO = new Map();
+const INTENTOS_LOGIN = new Map();
 let clienteDriveCache = null;
 
 function limpiarSolicitudesVencidas() {
@@ -43,6 +44,11 @@ function limpiarSolicitudesVencidas() {
   for (const [clave, entry] of CACHE_SESIONES.entries()) {
     if (ahora - entry.ts > TTL_CACHE_SESION_MS) {
       CACHE_SESIONES.delete(clave);
+    }
+  }
+  for (const [clave, entry] of INTENTOS_LOGIN.entries()) {
+    if (ahora > entry.bloqueadoHasta && ahora - entry.ultimoIntento > 15 * 60 * 1000) {
+      INTENTOS_LOGIN.delete(clave);
     }
   }
 }
@@ -61,8 +67,6 @@ const origenesPermitidos = [
   FRONTEND_URL.replace(/\/+$/, ''),
   'https://gestor-documental-teal.vercel.app',
   'http://localhost:3000',
-  'http://localhost:5500',
-  'http://127.0.0.1:5500',
 ];
 
 const corsOptions = {
@@ -80,10 +84,53 @@ const corsOptions = {
   optionsSuccessStatus: 204,
 };
 
+app.disable('x-powered-by');
 app.use(cors(corsOptions));
+
+// Cabeceras duras contra sniffing, framing, caché de datos y fuga de referer
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
+  return next();
+});
 
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+
+// Bloquea acceso directo desde navegador a rutas /api y descargas directas de .js/.html internos
+function blindarRutasApiDirectas(req, res, next) {
+  const ruta = String(req.path || '').toLowerCase();
+  const metodo = String(req.method || '').toUpperCase();
+  const destino = String(req.get('sec-fetch-dest') || '').toLowerCase();
+  const modo = String(req.get('sec-fetch-mode') || '').toLowerCase();
+  const sitio = String(req.get('sec-fetch-site') || '').toLowerCase();
+  const accept = String(req.get('accept') || '').toLowerCase();
+
+  if (ruta.startsWith('/js/') || ruta.endsWith('.js')) {
+    return res.status(403).type('html').send('<h1>Error: Vista no permitida</h1>');
+  }
+
+  if (ruta.startsWith('/api/') && metodo === 'GET' && ruta !== '/api/health') {
+    const pareceNavegacionDirecta =
+      destino === 'document' ||
+      modo === 'navigate' ||
+      (sitio === 'none' && accept.includes('text/html'));
+
+    if (pareceNavegacionDirecta) {
+      return res.status(403).type('html').send('<h1>Error: Vista no permitida</h1>');
+    }
+  }
+
+  return next();
+}
+
+app.use(blindarRutasApiDirectas);
 
 const usarSsl = process.env.DB_SSL === 'true' || Boolean(process.env.DB_HOST && process.env.DB_HOST.includes('aivencloud.com'));
 
@@ -282,6 +329,45 @@ function exigirRol(rolesPermitidos) {
   };
 }
 
+function obtenerClaveIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.ip || 'unknown';
+}
+
+function controlarRateLimitLogin(req, res, next) {
+  const clave = `${obtenerClaveIp(req)}:${String(req.body?.usuario || '').trim().toLowerCase()}`;
+  const ahora = Date.now();
+  const entry = INTENTOS_LOGIN.get(clave);
+
+  if (entry && ahora < entry.bloqueadoHasta) {
+    const segundos = Math.ceil((entry.bloqueadoHasta - ahora) / 1000);
+    return res.status(429).json({
+      status: 'error',
+      motivo: 'bloqueado',
+      mensaje: `Demasiados intentos fallidos. Espera ${segundos}s.`,
+    });
+  }
+
+  req.claveRateLimitLogin = clave;
+  return next();
+}
+
+function registrarFalloLogin(clave) {
+  if (!clave) return;
+  const ahora = Date.now();
+  const actual = INTENTOS_LOGIN.get(clave) || { fallos: 0, bloqueadoHasta: 0, ultimoIntento: ahora };
+  actual.fallos += 1;
+  actual.ultimoIntento = ahora;
+  if (actual.fallos >= 5) {
+    actual.bloqueadoHasta = ahora + 5 * 60 * 1000;
+  }
+  INTENTOS_LOGIN.set(clave, actual);
+}
+
+function limpiarRateLimitLogin(clave) {
+  if (clave) INTENTOS_LOGIN.delete(clave);
+}
+
 function resolverCarpetaFrontend() {
   if (process.env.FRONTEND_DIR) {
     return path.resolve(process.env.FRONTEND_DIR);
@@ -304,7 +390,7 @@ function resolverCarpetaFrontend() {
 
 const carpetaFrontend = resolverCarpetaFrontend();
 if (carpetaFrontend) {
-  app.use(express.static(carpetaFrontend));
+  app.use(express.static(carpetaFrontend, { index: false }));
 }
 
 function generarContrasenaSistema() {
@@ -455,7 +541,6 @@ async function ajustarContadorSiUsuario(usuarioCedula, delta) {
   return rows[0] ? Number(rows[0].contador_si || 0) : null;
 }
 
-// Soporta GOOGLE_CREDENTIALS_JSON (ideal para nube) o archivo service-account.json
 function crearClienteDrive() {
   if (clienteDriveCache) {
     return clienteDriveCache;
@@ -486,7 +571,6 @@ function crearClienteDrive() {
   return clienteDriveCache;
 }
 
-// Endpoint de salud para verificar conexión a MySQL en la nube
 app.get('/api/health', async (req, res) => {
   try {
     await conTimeout(pool.query('SELECT 1'), 8000, 'Timeout en consulta de salud a MySQL.');
@@ -506,7 +590,6 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-// Endpoint de sesión verificada contra MySQL (usuario y rol visibles para la vista)
 app.get('/api/auth/sesion', async (req, res) => {
   try {
     const sesion = await obtenerSesionDesdeBase(req);
@@ -553,7 +636,6 @@ app.post('/api/auth/logout', (req, res) => {
   });
 });
 
-// Estado temporal de Indexamiento en memoria del servidor por usuario (sin guardar en navegador)
 app.get('/api/indexamiento/estado', exigirSesionEnBase, (req, res) => {
   const usuario = String(req.sesion?.usuario || '').trim();
   const actual = ESTADO_INDEX_POR_USUARIO.get(usuario) || {
@@ -633,7 +715,6 @@ app.delete('/api/indexamiento/estado', exigirSesionEnBase, (req, res) => {
   });
 });
 
-// Consulta directa del contador SI persistido en MySQL para el usuario en sesión
 app.get('/api/usuarios/contador-si', exigirSesionEnBase, async (req, res) => {
   const solicitado = String(req.query?.usuario || '').trim();
   const esAdmin = String(req.sesion?.rol || '').toLowerCase() === 'administrador';
@@ -679,28 +760,23 @@ app.get('/api/usuarios/contador-si', exigirSesionEnBase, async (req, res) => {
   }
 });
 
-// 0. Usuarios: devuelve el usuario y rol de la sesión activa para la vista
+// 0. Usuarios: solo administrador ve listado; usuario/lector solo su propio registro mínimo
 app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
-  console.log('👥 [GET /api/usuarios] Consultando usuario de sesión activa en MySQL...');
+  const esAdmin = String(req.sesion.rol || '').toLowerCase() === 'administrador';
+  console.log(`👥 [GET /api/usuarios] Consultando en MySQL (admin=${esAdmin})...`);
   try {
+    const sql = esAdmin
+      ? 'SELECT id, usuario_cedula, rol, activo, debe_cambiar_clave, COALESCE(contador_si, 0) AS contador_si, fecha_creacion FROM usuarios ORDER BY id ASC LIMIT 200'
+      : 'SELECT id, usuario_cedula, rol, activo, debe_cambiar_clave, COALESCE(contador_si, 0) AS contador_si, fecha_creacion FROM usuarios WHERE usuario_cedula = ? LIMIT 1';
+    const params = esAdmin ? [] : [req.sesion.usuario];
+
     const [rows] = await conTimeout(
-      pool.query(
-        'SELECT id, usuario_cedula, rol, activo, debe_cambiar_clave, COALESCE(contador_si, 0) AS contador_si, fecha_creacion FROM usuarios WHERE usuario_cedula = ? LIMIT 1',
-        [req.sesion.usuario]
-      ),
+      pool.query(sql, params),
       12000,
-      'Timeout al consultar usuario en MySQL.'
+      'Timeout al consultar usuarios en MySQL.'
     );
 
-    if (!rows.length) {
-      return res.status(404).json({
-        status: 'error',
-        mensaje: 'Usuario no encontrado.',
-      });
-    }
-
-    const fila = rows[0];
-    const registroCensurado = {
+    const data = rows.map((fila) => ({
       id: Number(fila.id),
       usuario_cedula: String(fila.usuario_cedula || '').trim(),
       correo: censurarValor(),
@@ -710,10 +786,9 @@ app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
       debe_cambiar_clave: Number(fila.debe_cambiar_clave),
       contador_si: Math.max(0, normalizarEntero(fila.contador_si, 0)),
       fecha_creacion: fila.fecha_creacion,
-    };
+    }));
 
-    console.log('✔ [GET /api/usuarios] Devuelto registro del usuario en sesión.');
-    return res.status(200).json([registroCensurado]);
+    return res.status(200).json(data);
   } catch (err) {
     console.error('❌ [GET /api/usuarios] Error al consultar usuario:', err);
     return res.status(500).json({
@@ -729,8 +804,6 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
   const contrasena = String(req.body?.contrasena || req.body?.clave || '').trim();
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
   const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
-
-  console.log('➕ [POST /api/usuarios] Creando usuario -> datos sensibles censurados en log');
 
   if (!usuarioCedula || !contrasena || !ROLES_VALIDOS.has(rol)) {
     return res.status(400).json({
@@ -752,7 +825,6 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
       'Timeout al crear usuario en MySQL.'
     );
     invalidarCacheSesionUsuario(usuarioCedula);
-    console.log(`✔ [POST /api/usuarios] Usuario creado con ID ${result.insertId} y clave hasheada.`);
     return res.status(201).json({
       status: 'success',
       id: result.insertId,
@@ -780,10 +852,7 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
   const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
 
-  console.log(`🔑 [ADMIN CAMBIO CLAVE / USUARIO] ID: ${id} -> Enviando a MySQL...`);
-
   if (!id || !usuarioCedula || !ROLES_VALIDOS.has(rol)) {
-    console.log(`❌ [PUT /api/usuarios/${id}] Fallo: ID, nombre de usuario o rol inválido.`);
     return res.status(400).json({
       status: 'error',
       mensaje: 'ID, nombre de usuario o rol inválido.',
@@ -798,7 +867,6 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
     );
 
     if (!actualRows.length) {
-      console.log(`⚠ [PUT /api/usuarios/${id}] No se encontró ningún registro en MySQL con ID ${id}.`);
       return res.status(404).json({
         status: 'error',
         mensaje: `No se encontró el usuario con ID ${id} en MySQL.`,
@@ -828,33 +896,23 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
 
     invalidarCacheSesionUsuario(actualRows[0].usuario_cedula);
     invalidarCacheSesionUsuario(usuarioCedula);
-    console.log(`✔ [PUT /api/usuarios/${id}] Datos y clave hasheada guardados en MySQL.`);
     return res.status(200).json({
       status: 'success',
       mensaje: 'Usuario y contraseña actualizados en MySQL correctamente.',
     });
   } catch (err) {
-    console.error(`❌ [PUT /api/usuarios/${id}] FALLO DE CONEXIÓN O CONSULTA A MYSQL:`, {
-      codigo: err.code,
-      errno: err.errno,
-      mensaje: err.sqlMessage || err.message,
-    });
+    console.error(`❌ [PUT /api/usuarios/${id}] FALLO DE CONEXIÓN O CONSULTA A MYSQL:`, err.message);
     return res.status(500).json({
       status: 'error',
-      mensaje: `Falló la conexión o actualización en MySQL (${err.code || err.message}).`,
+      mensaje: 'Falló la conexión o actualización en MySQL.',
     });
   }
 });
 
 app.delete('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
   const id = Number(req.params?.id);
-  console.log(`🗑 [DELETE /api/usuarios/${id}] Eliminando usuario...`);
-
   if (!id) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'ID inválido.',
-    });
+    return res.status(400).json({ status: 'error', mensaje: 'ID inválido.' });
   }
 
   try {
@@ -869,47 +927,31 @@ app.delete('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador'])
       'Timeout al eliminar usuario en MySQL.'
     );
     if (!result || result.affectedRows === 0) {
-      return res.status(404).json({
-        status: 'error',
-        mensaje: `No se encontró el usuario con ID ${id} en MySQL.`,
-      });
+      return res.status(404).json({ status: 'error', mensaje: 'Usuario no encontrado.' });
     }
     if (targetRows[0]?.usuario_cedula) {
       invalidarCacheSesionUsuario(targetRows[0].usuario_cedula);
     }
-    console.log(`✔ [DELETE /api/usuarios/${id}] Usuario eliminado de MySQL.`);
-    return res.status(200).json({
-      status: 'success',
-      mensaje: 'Usuario eliminado correctamente.',
-    });
+    return res.status(200).json({ status: 'success', mensaje: 'Usuario eliminado correctamente.' });
   } catch (err) {
-    console.error(`❌ [DELETE /api/usuarios/${id}] Error al eliminar usuario:`, err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: 'Error o lentitud al eliminar usuario en MySQL.',
-    });
+    console.error(`❌ [DELETE /api/usuarios/${id}] Error:`, err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al eliminar usuario en MySQL.' });
   }
 });
 
-// 1. Registro / Solicitud de usuario (valida correo y envía enlace de aprobación al administrador)
+// 1. Registro / Solicitud de usuario
 app.post('/api/usuarios/registro', async (req, res) => {
   limpiarSolicitudesVencidas();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
-  console.log(`📩 [REGISTRO] Solicitud recibida -> rol: ${rol}`);
 
   if (!correo || !['administrador', 'usuario', 'lector'].includes(rol)) {
-    console.log('⚠ [REGISTRO] Solicitud rechazada: datos inválidos.');
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'Datos de solicitud inválidos.',
-    });
+    return res.status(400).json({ status: 'error', mensaje: 'Datos de solicitud inválidos.' });
   }
 
   try {
     const verificacion = await verificarCorreoExistente(correo);
     if (!verificacion.existe) {
-      console.log(`❌ [REGISTRO] Correo no válido al solicitar (${verificacion.motivo}).`);
       return res.status(400).json({
         status: 'error',
         mensaje: `Correo no válido (${verificacion.motivo}). Corrígelo antes de solicitar acceso.`,
@@ -922,11 +964,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
       'Timeout al consultar correo en MySQL.'
     );
     if (existeRows.length > 0) {
-      console.log('⚠ [REGISTRO] Correo ya registrado en MySQL.');
-      return res.status(409).json({
-        status: 'error',
-        mensaje: 'Ya existe un usuario registrado con ese correo electrónico.',
-      });
+      return res.status(409).json({ status: 'error', mensaje: 'Ya existe un usuario registrado con ese correo.' });
     }
 
     if (rol === 'administrador') {
@@ -936,11 +974,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
         'Timeout al consultar administradores en MySQL.'
       );
       if (adminRows.length >= MAX_ADMINISTRADORES) {
-        console.log('⚠ [REGISTRO] Límite máximo de administradores alcanzado.');
-        return res.status(400).json({
-          status: 'error',
-          mensaje: 'Ya se alcanzó el límite máximo de administradores.',
-        });
+        return res.status(400).json({ status: 'error', mensaje: 'Ya se alcanzó el límite máximo de administradores.' });
       }
     }
 
@@ -969,16 +1003,10 @@ app.post('/api/usuarios/registro', async (req, res) => {
       `Aprobar solicitud aquí:\n${enlaceAprobacion}\n`;
 
     setImmediate(() => {
-      enviarCorreo(
-        CORREO_ADMIN_DESTINO,
-        `Nueva solicitud de acceso - ${rol}`,
-        cuerpoAdmin
-      ).catch((err) => {
+      enviarCorreo(CORREO_ADMIN_DESTINO, `Nueva solicitud de acceso - ${rol}`, cuerpoAdmin).catch((err) => {
         console.error('❌ [REGISTRO] Error enviando correo al admin:', err.message);
       });
     });
-
-    console.log('✔ [REGISTRO] Solicitud pendiente creada (datos sensibles censurados).');
 
     return res.status(200).json({
       status: 'pending',
@@ -992,26 +1020,19 @@ app.post('/api/usuarios/registro', async (req, res) => {
       mensaje: 'Solicitud registrada para aprobación.',
     });
   } catch (err) {
-    console.error('❌ [REGISTRO] Error en /api/usuarios/registro:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al procesar la solicitud.',
-    });
+    console.error('❌ [REGISTRO] Error:', err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al procesar la solicitud.' });
   }
 });
 
-// 2. Consultar solicitud pendiente por token
-app.get('/api/usuarios/solicitud', (req, res) => {
+// 2. Consultar solicitud pendiente (solo administrador)
+app.get('/api/usuarios/solicitud', exigirSesionEnBase, exigirRol(['administrador']), (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.query?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
-  console.log(`🔍 [SOLICITUD] Consulta de token -> ${solicitud ? 'ENCONTRADA' : 'NO ENCONTRADA'}`);
 
   if (!solicitud) {
-    return res.status(404).json({
-      status: 'error',
-      mensaje: 'Solicitud no encontrada o ya aprobada.',
-    });
+    return res.status(404).json({ status: 'error', mensaje: 'Solicitud no encontrada o ya aprobada.' });
   }
 
   return res.status(200).json({
@@ -1025,29 +1046,19 @@ app.get('/api/usuarios/solicitud', (req, res) => {
   });
 });
 
-// 3. Aprobar solicitud: genera enlace de activación y envía credenciales al correo del solicitante
-app.post('/api/usuarios/aprobar', async (req, res) => {
+// 3. Aprobar solicitud (solo administrador)
+app.post('/api/usuarios/aprobar', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
   const usuarioAsignado =
     String(req.body?.usuario || solicitud?.usuarioAsignado || (solicitud ? generarUsuarioDesdeCorreo(solicitud.correo) : '')).trim();
-  console.log('✅ [APROBAR] Intento de aprobación de solicitud.');
 
   if (!solicitud) {
-    console.log('⚠ [APROBAR] Token inválido o ya procesado.');
-    return res.status(404).json({
-      status: 'error',
-      mensaje: 'Solicitud no encontrada o ya procesada.',
-    });
+    return res.status(404).json({ status: 'error', mensaje: 'Solicitud no encontrada o ya procesada.' });
   }
-
   if (!usuarioAsignado) {
-    console.log('⚠ [APROBAR] Falta nombre de usuario.');
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'Debe ingresar un nombre de usuario.',
-    });
+    return res.status(400).json({ status: 'error', mensaje: 'Debe ingresar un nombre de usuario.' });
   }
 
   try {
@@ -1058,11 +1069,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
     );
     if (correoRows.length > 0) {
       SOLICITUDES_PENDIENTES.delete(token);
-      console.log('⚠ [APROBAR] Correo ya existe en MySQL.');
-      return res.status(409).json({
-        status: 'error',
-        mensaje: 'Ese correo ya fue registrado en MySQL.',
-      });
+      return res.status(409).json({ status: 'error', mensaje: 'Ese correo ya fue registrado en MySQL.' });
     }
 
     const [userRows] = await conTimeout(
@@ -1071,26 +1078,7 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       'Timeout al verificar usuario en MySQL.'
     );
     if (userRows.length > 0) {
-      console.log('⚠ [APROBAR] Nombre de usuario ya en uso.');
-      return res.status(409).json({
-        status: 'error',
-        mensaje: 'Ese nombre de usuario ya está en uso. Elige otro.',
-      });
-    }
-
-    if (solicitud.rol === 'administrador') {
-      const [adminRows] = await conTimeout(
-        pool.query("SELECT 1 FROM usuarios WHERE rol = 'administrador' LIMIT ?", [MAX_ADMINISTRADORES]),
-        12000,
-        'Timeout al verificar límite de administradores.'
-      );
-      if (adminRows.length >= MAX_ADMINISTRADORES) {
-        console.log('⚠ [APROBAR] Límite máximo de administradores alcanzado.');
-        return res.status(400).json({
-          status: 'error',
-          mensaje: 'Ya se alcanzó el límite máximo de administradores.',
-        });
-      }
+      return res.status(409).json({ status: 'error', mensaje: 'Ese nombre de usuario ya está en uso.' });
     }
 
     const tokenActivacion = crypto.randomUUID();
@@ -1114,16 +1102,10 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       `Activa tu cuenta e ingresa desde este enlace:\n${enlaceActivacion}\n`;
 
     setImmediate(() => {
-      enviarCorreo(
-        solicitud.correo,
-        'Acceso aprobado - Centro de Gestión Documental',
-        cuerpoUsuario
-      ).catch((err) => {
+      enviarCorreo(solicitud.correo, 'Acceso aprobado - Centro de Gestión Documental', cuerpoUsuario).catch((err) => {
         console.error('❌ [APROBAR] Error enviando correo al usuario:', err.message);
       });
     });
-
-    console.log('⏳ [APROBAR] Solicitud aprobada. Enlace listo.');
 
     return res.status(200).json({
       status: 'success',
@@ -1133,30 +1115,22 @@ app.post('/api/usuarios/aprobar', async (req, res) => {
       rol: solicitud.rol,
       tokenActivacion,
       enlaceActivacion,
-      mensaje: 'Solicitud aprobada. Se guardará en MySQL cuando se abra el enlace de activación.',
+      mensaje: 'Solicitud aprobada.',
     });
   } catch (err) {
-    console.error('❌ [APROBAR] Error en /api/usuarios/aprobar:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al aprobar la solicitud.',
-    });
+    console.error('❌ [APROBAR] Error:', err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al aprobar la solicitud.' });
   }
 });
 
-// 3b. Activar usuario en MySQL cuando se abre el enlace de activación (guardando clave hasheada)
+// 3b. Activar usuario
 app.post('/api/usuarios/activar', async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
-  console.log('🔗 [ACTIVAR] Intento de activación de cuenta.');
 
   if (!solicitud || solicitud.estado !== 'esperando_activacion') {
-    console.log('⚠ [ACTIVAR] Enlace inválido, vencido o ya activado.');
-    return res.status(404).json({
-      status: 'error',
-      mensaje: 'El enlace de activación no es válido o ya fue utilizado.',
-    });
+    return res.status(404).json({ status: 'error', mensaje: 'El enlace de activación no es válido o ya fue utilizado.' });
   }
 
   try {
@@ -1190,7 +1164,6 @@ app.post('/api/usuarios/activar', async (req, res) => {
 
     invalidarCacheSesionUsuario(solicitud.usuarioAsignado);
     SOLICITUDES_PENDIENTES.delete(token);
-    console.log('✔ [ACTIVAR] Usuario guardado en MySQL con clave hasheada.');
 
     return res.status(200).json({
       status: 'success',
@@ -1201,27 +1174,20 @@ app.post('/api/usuarios/activar', async (req, res) => {
       mensaje: 'Cuenta activada y guardada en MySQL correctamente.',
     });
   } catch (err) {
-    console.error('❌ [ACTIVAR] Error al insertar usuario en MySQL:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al activar la cuenta.',
-    });
+    console.error('❌ [ACTIVAR] Error:', err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al activar la cuenta.' });
   }
 });
 
-// 4. Login de usuario (compara contra hash bcrypt, devuelve usuario y rol para la vista)
+// 4. Login con rate limit + bloqueo temporal
 async function manejarLogin(req, res) {
   const usuarioIngresado = String(req.body?.usuario || '').trim();
   const contrasenaIngresada = String(req.body?.contrasena || '').trim();
-  console.log('🔐 [LOGIN] Intento de inicio de sesión.');
+  const claveRateLimit = req.claveRateLimitLogin;
 
   if (!usuarioIngresado || !contrasenaIngresada) {
-    console.log('⚠ [LOGIN] Campos vacíos.');
-    return res.status(400).json({
-      status: 'error',
-      motivo: 'credenciales',
-      mensaje: 'Credenciales incorrectas.',
-    });
+    registrarFalloLogin(claveRateLimit);
+    return res.status(400).json({ status: 'error', motivo: 'credenciales', mensaje: 'Credenciales incorrectas.' });
   }
 
   try {
@@ -1236,22 +1202,14 @@ async function manejarLogin(req, res) {
 
     const userRow = rows[0];
     if (!userRow) {
-      console.log('❌ [LOGIN] Credenciales inválidas.');
-      return res.status(401).json({
-        status: 'error',
-        motivo: 'credenciales',
-        mensaje: 'Credenciales incorrectas.',
-      });
+      registrarFalloLogin(claveRateLimit);
+      return res.status(401).json({ status: 'error', motivo: 'credenciales', mensaje: 'Credenciales incorrectas.' });
     }
 
     const claveValida = await verificarClaveContraBase(contrasenaIngresada, userRow.contrasena);
     if (!claveValida) {
-      console.log('❌ [LOGIN] Credenciales inválidas.');
-      return res.status(401).json({
-        status: 'error',
-        motivo: 'credenciales',
-        mensaje: 'Credenciales incorrectas.',
-      });
+      registrarFalloLogin(claveRateLimit);
+      return res.status(401).json({ status: 'error', motivo: 'credenciales', mensaje: 'Credenciales incorrectas.' });
     }
 
     if (!esHashBcrypt(userRow.contrasena)) {
@@ -1265,19 +1223,13 @@ async function manejarLogin(req, res) {
 
     const rolLimpio = String(userRow.rol || '').trim().toLowerCase();
     if (Number(userRow.activo) !== 1 || !ROLES_VALIDOS.has(rolLimpio)) {
-      console.log('⚠ [LOGIN] Usuario inactivo o sin rol válido.');
-      return res.status(403).json({
-        status: 'error',
-        motivo: 'inactivo',
-        activo: Number(userRow.activo),
-        mensaje: 'Usuario no activo o sin rol válido.',
-      });
+      return res.status(403).json({ status: 'error', motivo: 'inactivo', mensaje: 'Usuario no activo o sin rol válido.' });
     }
 
+    limpiarRateLimitLogin(claveRateLimit);
     invalidarCacheSesionUsuario(userRow.usuario_cedula);
     establecerCookieSesion(req, res, { ...userRow, rol: rolLimpio });
 
-    console.log(`✔ [LOGIN] Acceso concedido -> rol: ${rolLimpio}`);
     return res.status(200).json({
       status: 'success',
       autenticado: true,
@@ -1289,61 +1241,35 @@ async function manejarLogin(req, res) {
       debeCambiarClave: Number(userRow.debe_cambiar_clave) === 1,
     });
   } catch (err) {
-    console.error('❌ [LOGIN] Error en login:', err);
-    return res.status(500).json({
-      status: 'error',
-      motivo: 'servidor',
-      mensaje: err.message || 'Error o lentitud al validar credenciales.',
-    });
+    console.error('❌ [LOGIN] Error:', err.message);
+    return res.status(500).json({ status: 'error', motivo: 'servidor', mensaje: 'Error al validar credenciales.' });
   }
 }
 
-app.post('/api/usuarios/login', manejarLogin);
-app.post('/api/login', manejarLogin);
+app.post('/api/usuarios/login', controlarRateLimitLogin, manejarLogin);
+app.post('/api/login', controlarRateLimitLogin, manejarLogin);
 
-// 5. Cambiar contraseña (verifica contra hash y guarda nuevo hash en MySQL)
+// 5. Cambiar contraseña
 app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase, async (req, res) => {
-  const usuario = String(req.body?.usuario || req.sesion?.usuario || '').trim();
+  const usuario = String(req.sesion?.usuario || '').trim();
   const claveActual = String(req.body?.claveActual || '').trim();
   const nuevaClave = String(req.body?.nuevaClave || '').trim();
-  console.log('🔑 [CAMBIAR-CLAVE] Solicitud recibida.');
 
   if (!usuario || !claveActual || nuevaClave.length < 4) {
-    console.log('⚠ [CAMBIAR-CLAVE] Datos incompletos o clave muy corta.');
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'Complete todos los campos. La nueva contraseña debe tener al menos 4 caracteres.',
-    });
+    return res.status(400).json({ status: 'error', mensaje: 'Datos incompletos o clave muy corta.' });
   }
 
   try {
     const [rows] = await conTimeout(
-      pool.query('SELECT id, contrasena FROM usuarios WHERE usuario_cedula = ? AND activo = 1 LIMIT 1', [
-        usuario,
-      ]),
+      pool.query('SELECT id, contrasena FROM usuarios WHERE usuario_cedula = ? AND activo = 1 LIMIT 1', [usuario]),
       12000,
       'Timeout al verificar contraseña actual.'
     );
-
-    if (!rows.length) {
-      console.log('❌ [CAMBIAR-CLAVE] Usuario no encontrado o inactivo.');
-      return res.status(401).json({
-        status: 'error',
-        mensaje: 'La contraseña actual no es correcta.',
-      });
-    }
-
-    const claveActualValida = await verificarClaveContraBase(claveActual, rows[0].contrasena);
-    if (!claveActualValida) {
-      console.log('❌ [CAMBIAR-CLAVE] Clave actual incorrecta.');
-      return res.status(401).json({
-        status: 'error',
-        mensaje: 'La contraseña actual no es correcta.',
-      });
+    if (!rows.length || !(await verificarClaveContraBase(claveActual, rows[0].contrasena))) {
+      return res.status(401).json({ status: 'error', mensaje: 'La contraseña actual no es correcta.' });
     }
 
     const nuevaClaveHasheada = await hashearClaveParaBase(nuevaClave);
-
     await conTimeout(
       pool.query('UPDATE usuarios SET contrasena = ?, debe_cambiar_clave = 0 WHERE id = ?', [nuevaClaveHasheada, rows[0].id]),
       12000,
@@ -1351,36 +1277,30 @@ app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase, async (req, res) => 
     );
 
     invalidarCacheSesionUsuario(usuario);
-    console.log('✔ [CAMBIAR-CLAVE] Contraseña hasheada actualizada en MySQL.');
-    return res.status(200).json({
-      status: 'success',
-      mensaje: 'Contraseña actualizada correctamente.',
-    });
+    return res.status(200).json({ status: 'success', mensaje: 'Contraseña actualizada correctamente.' });
   } catch (err) {
-    console.error('❌ [CAMBIAR-CLAVE] Error en /api/usuarios/cambiar-clave:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al actualizar contraseña.',
-    });
+    console.error('❌ [CAMBIAR-CLAVE] Error:', err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al actualizar contraseña.' });
   }
 });
 
-// 6. Documentos / Contratos indexados
+// 6. Documentos / Contratos indexados (usuario ve solo lo suyo; administrador ve todo)
 app.get('/api/clientes', exigirSesionEnBase, async (req, res) => {
   const limiteSolicitado = normalizarEntero(req.query?.limit, 150);
   const limiteFinal = limiteSolicitado > 0 ? Math.min(limiteSolicitado, 500) : 150;
-  console.log(`📄 [GET /api/clientes] Consultando hasta ${limiteFinal} documentos en MySQL...`);
+  const esAdmin = String(req.sesion.rol || '').toLowerCase() === 'administrador';
+
   try {
-    const [rows] = await conTimeout(
-      pool.query(
-        `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id,
+    const sql = esAdmin
+      ? `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id,
                 observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, usuario_indexo
-         FROM documentos ORDER BY id DESC LIMIT ?`,
-        [limiteFinal]
-      ),
-      15000,
-      'Timeout al consultar documentos en MySQL.'
-    );
+         FROM documentos ORDER BY id DESC LIMIT ?`
+      : `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id,
+                observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, usuario_indexo
+         FROM documentos WHERE usuario_indexo = ? ORDER BY id DESC LIMIT ?`;
+    const params = esAdmin ? [limiteFinal] : [req.sesion.usuario, limiteFinal];
+
+    const [rows] = await conTimeout(pool.query(sql, params), 15000, 'Timeout al consultar documentos en MySQL.');
 
     const data = rows.map((r) => ({
       id: Number(r.id),
@@ -1399,27 +1319,19 @@ app.get('/api/clientes', exigirSesionEnBase, async (req, res) => {
       usuario_indexo: r.usuario_indexo || '',
     }));
 
-    console.log(`✔ [GET /api/clientes] Devueltos ${data.length} registros.`);
     return res.status(200).json(data);
   } catch (err) {
-    console.error('❌ [GET /api/clientes] Error al consultar documentos en MySQL:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al consultar documentos en MySQL.',
-    });
+    console.error('❌ [GET /api/clientes] Error:', err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al consultar documentos en MySQL.' });
   }
 });
 
 app.post('/api/clientes', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const body = req.body || {};
-  const usuarioIndexo = String(body.usuarioIndexo || body.usuario_indexo || req.sesion?.usuario || '').trim();
-  console.log('📥 [POST /api/clientes] Metadata recibida:', {
-    nroContrato: body.nroContrato,
-    nombreCliente: body.nombreCliente,
-    nroDistribuidor: body.nroDistribuidor,
-    archivo: body.archivo,
-    usuarioIndexo,
-  });
+  const esAdmin = String(req.sesion.rol || '').toLowerCase() === 'administrador';
+  const usuarioIndexo = esAdmin
+    ? String(body.usuarioIndexo || body.usuario_indexo || req.sesion.usuario).trim()
+    : req.sesion.usuario;
 
   try {
     const [result] = await conTimeout(
@@ -1447,8 +1359,6 @@ app.post('/api/clientes', exigirSesionEnBase, exigirRol(['administrador', 'usuar
     );
 
     const nuevoContadorSi = await ajustarContadorSiUsuario(usuarioIndexo, 1);
-
-    console.log(`✔ [POST /api/clientes] Documento "${body.nroContrato || ''}" guardado en MySQL con ID ${result.insertId}.`);
     return res.status(200).json({
       status: 'success',
       id: result.insertId,
@@ -1456,28 +1366,34 @@ app.post('/api/clientes', exigirSesionEnBase, exigirRol(['administrador', 'usuar
       message: 'Documento indexado y guardado en MySQL con éxito',
     });
   } catch (err) {
-    console.error('❌ [POST /api/clientes] Error en POST /api/clientes:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al guardar documento en MySQL.',
-    });
+    console.error('❌ [POST /api/clientes] Error:', err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al guardar documento en MySQL.' });
   }
 });
 
 app.put('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const id = Number(req.params?.id);
   const body = req.body || {};
-  console.log(`✏ [PUT /api/clientes/${id}] Actualizando documento en MySQL...`);
+  const esAdmin = String(req.sesion.rol || '').toLowerCase() === 'administrador';
 
   if (!Number.isInteger(id) || id <= 0) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'ID de documento inválido.',
-    });
+    return res.status(400).json({ status: 'error', mensaje: 'ID de documento inválido.' });
   }
 
   try {
-    const [result] = await conTimeout(
+    const [actual] = await conTimeout(
+      pool.query('SELECT usuario_indexo FROM documentos WHERE id = ? LIMIT 1', [id]),
+      10000,
+      'Timeout al verificar documento.'
+    );
+    if (!actual.length) {
+      return res.status(404).json({ status: 'error', mensaje: 'Documento no encontrado.' });
+    }
+    if (!esAdmin && String(actual[0].usuario_indexo || '').trim() !== req.sesion.usuario) {
+      return res.status(403).json({ status: 'error', mensaje: 'No tienes permiso sobre este documento.' });
+    }
+
+    await conTimeout(
       pool.query(
         `UPDATE documentos
          SET no_folio = ?, fecha_proceso = ?, fecha_contrato = ?, distribuidor_id = ?,
@@ -1503,36 +1419,19 @@ app.put('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 'us
       'Timeout al actualizar documento en MySQL.'
     );
 
-    if (!result || result.affectedRows === 0) {
-      return res.status(404).json({
-        status: 'error',
-        mensaje: `No existe el documento con ID ${id} en MySQL.`,
-      });
-    }
-
-    console.log(`✔ [PUT /api/clientes/${id}] Documento actualizado en MySQL.`);
-    return res.status(200).json({
-      status: 'success',
-      mensaje: 'Documento actualizado en MySQL correctamente.',
-    });
+    return res.status(200).json({ status: 'success', mensaje: 'Documento actualizado en MySQL correctamente.' });
   } catch (err) {
-    console.error(`❌ [PUT /api/clientes/${id}] Error al actualizar en MySQL:`, err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al actualizar documento en MySQL.',
-    });
+    console.error(`❌ [PUT /api/clientes/${id}] Error:`, err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al actualizar documento en MySQL.' });
   }
 });
 
 app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const id = Number(req.params?.id);
-  console.log(`🗑 [DELETE /api/clientes/${id}] Eliminando documento de MySQL...`);
+  const esAdmin = String(req.sesion.rol || '').toLowerCase() === 'administrador';
 
   if (!Number.isInteger(id) || id <= 0) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'ID de documento inválido.',
-    });
+    return res.status(400).json({ status: 'error', mensaje: 'ID de documento inválido.' });
   }
 
   try {
@@ -1541,21 +1440,16 @@ app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 
       12000,
       'Timeout al consultar documento antes de eliminar.'
     );
-    const fechaDoc = docRows?.[0]?.fecha_proceso ? String(docRows[0].fecha_proceso).trim() : '';
-    const usuarioDueno = docRows?.[0]?.usuario_indexo ? String(docRows[0].usuario_indexo).trim() : '';
-
-    const [result] = await conTimeout(
-      pool.query('DELETE FROM documentos WHERE id = ?', [id]),
-      12000,
-      'Timeout al eliminar documento en MySQL.'
-    );
-    if (!result || result.affectedRows === 0) {
-      return res.status(404).json({
-        status: 'error',
-        mensaje: `No existe el documento con ID ${id} en MySQL.`,
-      });
+    if (!docRows.length) {
+      return res.status(404).json({ status: 'error', mensaje: 'Documento no encontrado.' });
+    }
+    const usuarioDueno = docRows[0].usuario_indexo ? String(docRows[0].usuario_indexo).trim() : '';
+    if (!esAdmin && usuarioDueno !== req.sesion.usuario) {
+      return res.status(403).json({ status: 'error', mensaje: 'No tienes permiso para eliminar este documento.' });
     }
 
+    const fechaDoc = docRows[0].fecha_proceso ? String(docRows[0].fecha_proceso).trim() : '';
+    await conTimeout(pool.query('DELETE FROM documentos WHERE id = ?', [id]), 12000, 'Timeout al eliminar documento.');
     const nuevoContadorSi = usuarioDueno ? await ajustarContadorSiUsuario(usuarioDueno, -1) : null;
 
     let targetRows = [];
@@ -1590,21 +1484,16 @@ app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 
         12000,
         'Timeout al actualizar cantidad_2.'
       );
-      console.log(`🔢 [DELETE /api/clientes/${id}] Descontado 1 en control_tiempos ID ${fila.id} -> cantidad_2: ${nuevaCantidad2}`);
     }
 
-    console.log(`✔ [DELETE /api/clientes/${id}] Documento eliminado de MySQL.`);
     return res.status(200).json({
       status: 'success',
       contador_si: nuevoContadorSi,
       mensaje: 'Documento eliminado de MySQL y contador descontado correctamente.',
     });
   } catch (err) {
-    console.error(`❌ [DELETE /api/clientes/${id}] Error al eliminar de MySQL:`, err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al eliminar documento en MySQL.',
-    });
+    console.error(`❌ [DELETE /api/clientes/${id}] Error:`, err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al eliminar documento en MySQL.' });
   }
 });
 
@@ -1612,7 +1501,6 @@ app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 
 app.get('/api/control-tiempos', exigirSesionEnBase, async (req, res) => {
   const limiteSolicitado = normalizarEntero(req.query?.limit, 150);
   const limiteFinal = limiteSolicitado > 0 ? Math.min(limiteSolicitado, 500) : 150;
-  console.log(`⏱ [GET /api/control-tiempos] Consultando hasta ${limiteFinal} registros...`);
   try {
     const [rows] = await conTimeout(
       pool.query(
@@ -1624,45 +1512,19 @@ app.get('/api/control-tiempos', exigirSesionEnBase, async (req, res) => {
       15000,
       'Timeout al consultar control de tiempos.'
     );
-    console.log(`✔ [GET /api/control-tiempos] Devueltos ${rows.length} registros.`);
     return res.status(200).json(rows);
   } catch (err) {
-    console.error('❌ [GET /api/control-tiempos] Error al consultar control de tiempos:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al consultar control de tiempos.',
-    });
+    console.error('❌ [GET /api/control-tiempos] Error:', err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al consultar control de tiempos.' });
   }
 });
 
 app.post('/api/control-tiempos', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const body = req.body || {};
   const fechaTurno = String(body.fechaTurno || body.fecha_turno || '').trim();
-
   if (!fechaTurno) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'Falta fechaTurno.',
-    });
+    return res.status(400).json({ status: 'error', mensaje: 'Falta fechaTurno.' });
   }
-
-  const cantidad1 = normalizarEntero(body.cantidad1, 1);
-  const horaInicio1 = String(body.horaInicio1 || '').trim();
-  const horaFin1 = String(body.horaFin1 || '').trim();
-  const cantidad2 = normalizarEntero(body.cantidad2, 0);
-  const horaInicio2 = String(body.horaInicio2 || '').trim();
-  const horaFin2 = String(body.horaFin2 || '').trim();
-  const horasPorcentaje = String(body.horasPorcentaje || '').trim();
-  const horasPorProceso = String(body.horasPorProceso || '').trim();
-  const totalHoras = String(body.totalHoras || '').trim();
-  const fechaCreacion = String(body.fechaCreacion || '').trim();
-
-  console.log('⏱ [POST /api/control-tiempos] Corte recibido:', {
-    fechaTurno,
-    cantidad1,
-    cantidad2,
-    totalHoras,
-  });
 
   try {
     const [result] = await conTimeout(
@@ -1682,16 +1544,16 @@ app.post('/api/control-tiempos', exigirSesionEnBase, exigirRol(['administrador',
           total_horas = VALUES(total_horas)`,
         [
           fechaTurno,
-          cantidad1,
-          horaInicio1,
-          horaFin1,
-          cantidad2,
-          horaInicio2,
-          horaFin2,
-          horasPorcentaje,
-          horasPorProceso,
-          totalHoras,
-          fechaCreacion,
+          normalizarEntero(body.cantidad1, 1),
+          String(body.horaInicio1 || '').trim(),
+          String(body.horaFin1 || '').trim(),
+          normalizarEntero(body.cantidad2, 0),
+          String(body.horaInicio2 || '').trim(),
+          String(body.horaFin2 || '').trim(),
+          String(body.horasPorcentaje || '').trim(),
+          String(body.horasPorProceso || '').trim(),
+          String(body.totalHoras || '').trim(),
+          String(body.fechaCreacion || '').trim(),
         ]
       ),
       15000,
@@ -1701,10 +1563,9 @@ app.post('/api/control-tiempos', exigirSesionEnBase, exigirRol(['administrador',
     const [[fila]] = await conTimeout(
       pool.query('SELECT * FROM control_tiempos WHERE fecha_turno = ? LIMIT 1', [fechaTurno]),
       10000,
-      'Timeout al consultar registro actualizado de control de tiempos.'
+      'Timeout al consultar registro actualizado.'
     );
 
-    console.log(`✔ [POST /api/control-tiempos] Corte "${fechaTurno}" sincronizado en MySQL (cantidad_2: ${fila?.cantidad_2 ?? cantidad2}).`);
     return res.status(200).json({
       status: 'success',
       id: fila?.id || result.insertId,
@@ -1712,36 +1573,26 @@ app.post('/api/control-tiempos', exigirSesionEnBase, exigirRol(['administrador',
       message: 'Control de tiempos guardado y consolidado en MySQL con éxito',
     });
   } catch (err) {
-    console.error('❌ [POST /api/control-tiempos] Error en POST /api/control-tiempos:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al guardar control de tiempos en MySQL.',
-    });
+    console.error('❌ [POST /api/control-tiempos] Error:', err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al guardar control de tiempos.' });
   }
 });
 
 app.post('/api/control-tiempos/ajustar-folios', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const delta = normalizarEntero(req.body?.delta, 0);
   const fechaReferencia = String(req.body?.fecha || '').trim();
-  console.log(`🔢 [POST /api/control-tiempos/ajustar-folios] delta: ${delta} | fecha: "${fechaReferencia}"`);
-
-  if (!delta) {
-    return res.status(200).json({ status: 'success', adjustedRows: 0 });
-  }
+  if (!delta) return res.status(200).json({ status: 'success', adjustedRows: 0 });
 
   try {
     let targetRows = [];
     if (fechaReferencia) {
       const [rowsFecha] = await conTimeout(
-        pool.query('SELECT id, cantidad_2 FROM control_tiempos WHERE fecha_turno LIKE ? ORDER BY id DESC LIMIT 1', [
-          `%${fechaReferencia}%`,
-        ]),
+        pool.query('SELECT id, cantidad_2 FROM control_tiempos WHERE fecha_turno LIKE ? ORDER BY id DESC LIMIT 1', [`%${fechaReferencia}%`]),
         12000,
-        'Timeout al buscar fecha en control_tiempos.'
+        'Timeout al buscar fecha.'
       );
       targetRows = rowsFecha;
     }
-
     if (!targetRows.length) {
       const [rowsUltimo] = await conTimeout(
         pool.query('SELECT id, cantidad_2 FROM control_tiempos ORDER BY id DESC LIMIT 1'),
@@ -1750,112 +1601,51 @@ app.post('/api/control-tiempos/ajustar-folios', exigirSesionEnBase, exigirRol(['
       );
       targetRows = rowsUltimo;
     }
-
-    if (!targetRows.length) {
-      return res.status(200).json({ status: 'success', adjustedRows: 0 });
-    }
+    if (!targetRows.length) return res.status(200).json({ status: 'success', adjustedRows: 0 });
 
     const fila = targetRows[0];
     const nuevaCantidad2 = Math.max(0, normalizarEntero(fila.cantidad_2, 0) + delta);
-    await conTimeout(
-      pool.query('UPDATE control_tiempos SET cantidad_2 = ? WHERE id = ?', [nuevaCantidad2, fila.id]),
-      12000,
-      'Timeout al ajustar cantidad_2.'
-    );
-
-    console.log(`✔ [POST /api/control-tiempos/ajustar-folios] ID ${fila.id}: cantidad_2 -> ${nuevaCantidad2} (delta ${delta})`);
-    return res.status(200).json({
-      status: 'success',
-      id: fila.id,
-      cantidad_2: nuevaCantidad2,
-      adjustedRows: 1,
-    });
+    await conTimeout(pool.query('UPDATE control_tiempos SET cantidad_2 = ? WHERE id = ?', [nuevaCantidad2, fila.id]), 12000);
+    return res.status(200).json({ status: 'success', id: fila.id, cantidad_2: nuevaCantidad2, adjustedRows: 1 });
   } catch (err) {
-    console.error('❌ [POST /api/control-tiempos/ajustar-folios] Error:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al ajustar cantidad_2 en control_tiempos.',
-    });
+    console.error('❌ [POST /api/control-tiempos/ajustar-folios] Error:', err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al ajustar cantidad_2.' });
   }
 });
 
 app.delete('/api/control-tiempos/por-fecha', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
   const fechaTurno = String(req.body?.fechaTurno || '').trim();
-  console.log(`🗑 [DELETE /api/control-tiempos/por-fecha] fechaTurno: "${fechaTurno}"`);
-
-  if (!fechaTurno) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'Falta fechaTurno.',
-    });
-  }
+  if (!fechaTurno) return res.status(400).json({ status: 'error', mensaje: 'Falta fechaTurno.' });
 
   try {
-    const [result] = await conTimeout(
-      pool.query('DELETE FROM control_tiempos WHERE fecha_turno = ?', [fechaTurno]),
-      12000,
-      'Timeout al eliminar fila por fecha.'
-    );
+    const [result] = await conTimeout(pool.query('DELETE FROM control_tiempos WHERE fecha_turno = ?', [fechaTurno]), 12000);
     if (!result || result.affectedRows === 0) {
-      return res.status(404).json({
-        status: 'error',
-        mensaje: 'No se encontró la fila en control_tiempos.',
-      });
+      return res.status(404).json({ status: 'error', mensaje: 'No se encontró la fila.' });
     }
-
-    console.log(`✔ [DELETE /api/control-tiempos/por-fecha] Eliminadas ${result.affectedRows} filas.`);
-    return res.status(200).json({
-      status: 'success',
-      mensaje: 'Fila eliminada de MySQL correctamente.',
-    });
+    return res.status(200).json({ status: 'success', mensaje: 'Fila eliminada de MySQL correctamente.' });
   } catch (err) {
-    console.error('❌ [DELETE /api/control-tiempos/por-fecha] Error:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al eliminar control de tiempos en MySQL.',
-    });
+    console.error('❌ [DELETE /api/control-tiempos/por-fecha] Error:', err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al eliminar control de tiempos.' });
   }
 });
 
-app.delete('/api/control-tiempos/:id', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
+app.delete('/api/control-tiempos/:id', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
   const id = Number(req.params?.id);
-  console.log(`🗑 [DELETE /api/control-tiempos/${id}] Eliminando corte de MySQL...`);
-
-  if (!Number.isInteger(id) || id <= 0) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'ID de control de tiempos inválido.',
-    });
-  }
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ status: 'error', mensaje: 'ID inválido.' });
 
   try {
-    const [result] = await conTimeout(
-      pool.query('DELETE FROM control_tiempos WHERE id = ?', [id]),
-      12000,
-      'Timeout al eliminar registro de control_tiempos.'
-    );
+    const [result] = await conTimeout(pool.query('DELETE FROM control_tiempos WHERE id = ?', [id]), 12000);
     if (!result || result.affectedRows === 0) {
-      return res.status(404).json({
-        status: 'error',
-        mensaje: `No existe el registro con ID ${id} en control_tiempos.`,
-      });
+      return res.status(404).json({ status: 'error', mensaje: 'Registro no encontrado.' });
     }
-
-    console.log(`✔ [DELETE /api/control-tiempos/${id}] Corte eliminado de MySQL.`);
-    return res.status(200).json({
-      status: 'success',
-      mensaje: 'Control de tiempos eliminado de MySQL correctamente.',
-    });
+    return res.status(200).json({ status: 'success', mensaje: 'Control de tiempos eliminado.' });
   } catch (err) {
-    console.error(`❌ [DELETE /api/control-tiempos/${id}] Error al eliminar de MySQL:`, err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: err.message || 'Error o lentitud al eliminar control de tiempos en MySQL.',
-    });
+    console.error(`❌ [DELETE /api/control-tiempos/${id}] Error:`, err.message);
+    return res.status(500).json({ status: 'error', mensaje: 'Error al eliminar registro.' });
   }
 });
 
-// 8. Google Drive (nombres y IDs reales para la vista; censura solo por detrás en logs/datos sensibles)
+// 8. Google Drive (ignora folderId de query, exige rol operativo y oculta IDs de carpeta)
 async function listarTodosLosArchivosDrive(drive, q, fields) {
   const todos = [];
   let pageToken = undefined;
@@ -1901,21 +1691,15 @@ function normalizarArchivosDrive(rawFiles) {
   });
 }
 
-app.get('/api/drive/listar', exigirSesionEnBase, async (req, res) => {
+app.get('/api/drive/listar', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
+  if (!CARPETA_DRIVE_POR_DEFECTO.trim()) {
+    return res.status(500).json({ status: 'error', mensaje: 'Carpeta de Drive no configurada en servidor.' });
+  }
   const folderId = CARPETA_DRIVE_POR_DEFECTO.trim().replace(/'/g, "\\'");
 
   try {
     const drive = crearClienteDrive();
-    const q = `'${folderId}' in parents and trashed = false`;
-
-    const rawFiles = await listarTodosLosArchivosDrive(
-      drive,
-      q,
-      'files(id, name, mimeType, shortcutDetails)'
-    );
-
-    console.log(`✔ [GET /api/drive/listar] Listados ${rawFiles.length} elementos (carpeta/ID protegidos por detrás).`);
-
+    const rawFiles = await listarTodosLosArchivosDrive(drive, `'${folderId}' in parents and trashed = false`, 'files(id, name, mimeType, shortcutDetails)');
     return res.status(200).json({
       status: 'success',
       carpeta: censurarValor(),
@@ -1923,33 +1707,20 @@ app.get('/api/drive/listar', exigirSesionEnBase, async (req, res) => {
     });
   } catch (err) {
     console.error('❌ [GET /api/drive/listar] Error:', err.message);
-    return res.status(500).json({
-      status: 'error',
-      carpeta: censurarValor(),
-      mensaje: 'No se pudieron listar los elementos de Google Drive a tiempo.',
-    });
+    return res.status(500).json({ status: 'error', carpeta: censurarValor(), mensaje: 'No se pudieron listar los elementos de Google Drive.' });
   }
 });
 
-app.get('/api/drive/pdfs', exigirSesionEnBase, async (req, res) => {
+app.get('/api/drive/pdfs', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
+  if (!CARPETA_DRIVE_POR_DEFECTO.trim()) {
+    return res.status(500).json({ status: 'error', mensaje: 'Carpeta de Drive no configurada en servidor.' });
+  }
   const folderId = CARPETA_DRIVE_POR_DEFECTO.trim().replace(/'/g, "\\'");
 
   try {
     const drive = crearClienteDrive();
-    const q = `'${folderId}' in parents and trashed = false`;
-
-    const rawFiles = await listarTodosLosArchivosDrive(
-      drive,
-      q,
-      'files(id, name, mimeType, shortcutDetails)'
-    );
-
-    const files = normalizarArchivosDrive(rawFiles).filter(
-      (f) => f.mimeType !== 'application/vnd.google-apps.folder'
-    );
-
-    console.log(`✔ [GET /api/drive/pdfs] Devueltos ${files.length} PDFs (carpeta/ID protegidos por detrás).`);
-
+    const rawFiles = await listarTodosLosArchivosDrive(drive, `'${folderId}' in parents and trashed = false`, 'files(id, name, mimeType, shortcutDetails)');
+    const files = normalizarArchivosDrive(rawFiles).filter((f) => f.mimeType !== 'application/vnd.google-apps.folder');
     return res.status(200).json({
       status: 'success',
       carpeta: censurarValor(),
@@ -1957,47 +1728,20 @@ app.get('/api/drive/pdfs', exigirSesionEnBase, async (req, res) => {
     });
   } catch (err) {
     console.error('❌ [GET /api/drive/pdfs] Error:', err.message);
-    return res.status(500).json({
-      status: 'error',
-      carpeta: censurarValor(),
-      mensaje: 'No se pudieron obtener los PDFs de la carpeta a tiempo.',
-    });
+    return res.status(500).json({ status: 'error', carpeta: censurarValor(), mensaje: 'No se pudieron obtener los PDFs.' });
   }
 });
 
 app.get('/api/drive/archivo/:id', exigirSesionEnBase, async (req, res) => {
   const fileId = String(req.params?.id || '').trim();
-
-  if (!fileId) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'Falta el ID del archivo.',
-    });
-  }
+  if (!fileId) return res.status(400).json({ status: 'error', mensaje: 'Falta el ID del archivo.' });
 
   try {
     const drive = crearClienteDrive();
-    await conTimeout(
-      drive.files.get({
-        fileId,
-        fields: 'id',
-        supportsAllDrives: true,
-      }),
-      12000,
-      'Timeout al verificar archivo en Drive.'
-    );
-
+    await conTimeout(drive.files.get({ fileId, fields: 'id', supportsAllDrives: true }), 12000);
     const streamResp = await conTimeout(
-      drive.files.get(
-        {
-          fileId,
-          alt: 'media',
-          supportsAllDrives: true,
-        },
-        { responseType: 'stream' }
-      ),
-      15000,
-      'Timeout al abrir stream del PDF en Drive.'
+      drive.files.get({ fileId, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' }),
+      15000
     );
 
     const nombreSeguro = `documento_${crypto.randomBytes(3).toString('hex')}.pdf`;
@@ -2006,22 +1750,16 @@ app.get('/api/drive/archivo/:id', exigirSesionEnBase, async (req, res) => {
 
     streamResp.data.on('error', (streamErr) => {
       console.error('❌ [GET /api/drive/archivo] Error en stream:', streamErr.message);
-      if (!res.headersSent) {
-        res.status(500).json({ status: 'error', mensaje: 'Error al transmitir el PDF.' });
-      }
+      if (!res.headersSent) res.status(500).json({ status: 'error', mensaje: 'Error al transmitir el PDF.' });
     });
 
     streamResp.data.pipe(res);
   } catch (err) {
     console.error('❌ [GET /api/drive/archivo] Error:', err.message);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: 'No se pudo descargar el archivo PDF desde Google Drive a tiempo.',
-    });
+    return res.status(500).json({ status: 'error', mensaje: 'No se pudo descargar el archivo PDF.' });
   }
 });
 
-// Ruta raíz fallback
 app.get('/', (req, res) => {
   if (carpetaFrontend && fs.existsSync(path.join(carpetaFrontend, 'login.html'))) {
     return res.sendFile(path.join(carpetaFrontend, 'login.html'));
@@ -2029,13 +1767,8 @@ app.get('/', (req, res) => {
   return res.status(200).json({ status: 'ok', servicio: 'GestorDocumental API' });
 });
 
-process.on('unhandledRejection', (reason) => {
-  console.error('❌ [UNHANDLED REJECTION]:', reason);
-});
-
-process.on('uncaughtException', (err) => {
-  console.error('❌ [UNCAUGHT EXCEPTION]:', err);
-});
+process.on('unhandledRejection', (reason) => console.error('❌ [UNHANDLED REJECTION]:', reason));
+process.on('uncaughtException', (err) => console.error('❌ [UNCAUGHT EXCEPTION]:', err));
 
 if (require.main === module) {
   const server = app.listen(PORT, () => {
@@ -2048,6 +1781,7 @@ if (require.main === module) {
 }
 
 module.exports = app;
+
 
 
 
