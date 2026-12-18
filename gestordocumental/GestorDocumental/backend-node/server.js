@@ -214,6 +214,17 @@ function esPeticionSegura(req) {
   return req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
 }
 
+function obtenerOpcionesCookieSesion(req) {
+  const segura = esPeticionSegura(req);
+  return {
+    httpOnly: true,
+    sameSite: segura ? 'none' : 'lax',
+    secure: segura,
+    path: '/',
+    maxAge: 12 * 60 * 60 * 1000,
+  };
+}
+
 function establecerCookieSesion(req, res, usuarioFila) {
   const token = firmarTokenSesion({
     usuario: String(usuarioFila.usuario_cedula).trim(),
@@ -221,24 +232,12 @@ function establecerCookieSesion(req, res, usuarioFila) {
     exp: Date.now() + 12 * 60 * 60 * 1000,
   });
 
-  const segura = esPeticionSegura(req);
-  res.cookie(NOMBRE_COOKIE_SESION, token, {
-    httpOnly: true,
-    sameSite: segura ? 'none' : 'lax',
-    secure: segura,
-    path: '/',
-    maxAge: 12 * 60 * 60 * 1000,
-  });
+  res.cookie(NOMBRE_COOKIE_SESION, token, obtenerOpcionesCookieSesion(req));
 }
 
 function limpiarCookieSesion(req, res) {
-  const segura = esPeticionSegura(req);
-  res.clearCookie(NOMBRE_COOKIE_SESION, {
-    httpOnly: true,
-    sameSite: segura ? 'none' : 'lax',
-    secure: segura,
-    path: '/',
-  });
+  const { maxAge, ...opcionesLimpieza } = obtenerOpcionesCookieSesion(req);
+  res.clearCookie(NOMBRE_COOKIE_SESION, opcionesLimpieza);
 }
 
 function invalidarCacheSesionUsuario(usuario) {
@@ -1801,6 +1800,8 @@ if (require.main === module) {
 }
 
 module.exports = app;
+
+
 
 
 
