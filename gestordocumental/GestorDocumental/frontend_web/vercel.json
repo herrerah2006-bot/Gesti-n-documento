@@ -1,4 +1,10 @@
 {
   "version": 2,
-  "outputDirectory": "."
+  "outputDirectory": ".",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://gesti-n-documento.onrender.com/api/:path*"
+    }
+  ]
 }

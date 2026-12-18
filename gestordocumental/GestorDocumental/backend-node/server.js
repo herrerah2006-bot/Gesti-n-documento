@@ -18,7 +18,7 @@ const MAILJET_SECRET_KEY = process.env.MAILJET_SECRET_KEY || '';
 const MAILJET_FROM_EMAIL = process.env.MAILJET_FROM_EMAIL || CORREO_ADMIN_DESTINO;
 const MAILJET_FROM_NAME = process.env.MAILJET_FROM_NAME || 'Centro de Gestión Documental';
 const MAX_ADMINISTRADORES = 3;
-const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
+const CARPETA_DRIVE_POR_DEFECTO = String(process.env.DRIVE_FOLDER_ID || '').trim();
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
 const TTL_CACHE_SESION_MS = 5000;
 const NOMBRE_COOKIE_SESION = 'gd_session';
@@ -87,7 +87,6 @@ const corsOptions = {
 app.disable('x-powered-by');
 app.use(cors(corsOptions));
 
-// Cabeceras duras contra sniffing, framing, caché de datos y fuga de referer
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -103,7 +102,6 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
-// Bloquea acceso directo desde navegador a rutas /api y descargas directas de .js/.html internos
 function blindarRutasApiDirectas(req, res, next) {
   const ruta = String(req.path || '').toLowerCase();
   const metodo = String(req.method || '').toUpperCase();
@@ -134,7 +132,6 @@ app.use(blindarRutasApiDirectas);
 
 const usarSsl = process.env.DB_SSL === 'true' || Boolean(process.env.DB_HOST && process.env.DB_HOST.includes('aivencloud.com'));
 
-// Pool de conexiones a MySQL usando variables de entorno (compatible con local y Aiven)
 const pool = mysql.createPool({
   host: process.env.DB_HOST || 'mysql-3d88aef6-herrerah2006-afc9.j.aivencloud.com',
   port: Number(process.env.DB_PORT || 16809),
@@ -760,10 +757,8 @@ app.get('/api/usuarios/contador-si', exigirSesionEnBase, async (req, res) => {
   }
 });
 
-// 0. Usuarios: solo administrador ve listado; usuario/lector solo su propio registro mínimo
 app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
   const esAdmin = String(req.sesion.rol || '').toLowerCase() === 'administrador';
-  console.log(`👥 [GET /api/usuarios] Consultando en MySQL (admin=${esAdmin})...`);
   try {
     const sql = esAdmin
       ? 'SELECT id, usuario_cedula, rol, activo, debe_cambiar_clave, COALESCE(contador_si, 0) AS contador_si, fecha_creacion FROM usuarios ORDER BY id ASC LIMIT 200'
@@ -939,7 +934,6 @@ app.delete('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador'])
   }
 });
 
-// 1. Registro / Solicitud de usuario
 app.post('/api/usuarios/registro', async (req, res) => {
   limpiarSolicitudesVencidas();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
@@ -1025,7 +1019,6 @@ app.post('/api/usuarios/registro', async (req, res) => {
   }
 });
 
-// 2. Consultar solicitud pendiente (solo administrador)
 app.get('/api/usuarios/solicitud', exigirSesionEnBase, exigirRol(['administrador']), (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.query?.token || '').trim();
@@ -1046,7 +1039,6 @@ app.get('/api/usuarios/solicitud', exigirSesionEnBase, exigirRol(['administrador
   });
 });
 
-// 3. Aprobar solicitud (solo administrador)
 app.post('/api/usuarios/aprobar', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
@@ -1123,7 +1115,6 @@ app.post('/api/usuarios/aprobar', exigirSesionEnBase, exigirRol(['administrador'
   }
 });
 
-// 3b. Activar usuario
 app.post('/api/usuarios/activar', async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
@@ -1179,7 +1170,6 @@ app.post('/api/usuarios/activar', async (req, res) => {
   }
 });
 
-// 4. Login con rate limit + bloqueo temporal
 async function manejarLogin(req, res) {
   const usuarioIngresado = String(req.body?.usuario || '').trim();
   const contrasenaIngresada = String(req.body?.contrasena || '').trim();
@@ -1249,7 +1239,6 @@ async function manejarLogin(req, res) {
 app.post('/api/usuarios/login', controlarRateLimitLogin, manejarLogin);
 app.post('/api/login', controlarRateLimitLogin, manejarLogin);
 
-// 5. Cambiar contraseña
 app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase, async (req, res) => {
   const usuario = String(req.sesion?.usuario || '').trim();
   const claveActual = String(req.body?.claveActual || '').trim();
@@ -1284,7 +1273,6 @@ app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase, async (req, res) => 
   }
 });
 
-// 6. Documentos / Contratos indexados (usuario ve solo lo suyo; administrador ve todo)
 app.get('/api/clientes', exigirSesionEnBase, async (req, res) => {
   const limiteSolicitado = normalizarEntero(req.query?.limit, 150);
   const limiteFinal = limiteSolicitado > 0 ? Math.min(limiteSolicitado, 500) : 150;
@@ -1497,7 +1485,6 @@ app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 
   }
 });
 
-// 7. Control de tiempos
 app.get('/api/control-tiempos', exigirSesionEnBase, async (req, res) => {
   const limiteSolicitado = normalizarEntero(req.query?.limit, 150);
   const limiteFinal = limiteSolicitado > 0 ? Math.min(limiteSolicitado, 500) : 150;
@@ -1645,7 +1632,6 @@ app.delete('/api/control-tiempos/:id', exigirSesionEnBase, exigirRol(['administr
   }
 });
 
-// 8. Google Drive (usa carpeta por defecto si falta env, exige rol operativo y oculta IDs de carpeta)
 async function listarTodosLosArchivosDrive(drive, q, fields) {
   const todos = [];
   let pageToken = undefined;
@@ -1691,12 +1677,29 @@ function normalizarArchivosDrive(rawFiles) {
   });
 }
 
+function exigirCarpetaDriveConfigurada(res) {
+  if (!CARPETA_DRIVE_POR_DEFECTO) {
+    res.status(500).json({
+      status: 'error',
+      carpeta: censurarValor(),
+      mensaje: 'Falta configurar DRIVE_FOLDER_ID en el servidor.',
+    });
+    return false;
+  }
+  return true;
+}
+
 app.get('/api/drive/listar', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
-  const folderId = CARPETA_DRIVE_POR_DEFECTO.trim().replace(/'/g, "\\'");
+  if (!exigirCarpetaDriveConfigurada(res)) return;
+  const folderId = CARPETA_DRIVE_POR_DEFECTO.replace(/'/g, "\\'");
 
   try {
     const drive = crearClienteDrive();
-    const rawFiles = await listarTodosLosArchivosDrive(drive, `'${folderId}' in parents and trashed = false`, 'files(id, name, mimeType, shortcutDetails)');
+    const rawFiles = await listarTodosLosArchivosDrive(
+      drive,
+      `'${folderId}' in parents and trashed = false`,
+      'files(id, name, mimeType, shortcutDetails)'
+    );
     return res.status(200).json({
       status: 'success',
       carpeta: censurarValor(),
@@ -1709,11 +1712,16 @@ app.get('/api/drive/listar', exigirSesionEnBase, exigirRol(['administrador', 'us
 });
 
 app.get('/api/drive/pdfs', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
-  const folderId = CARPETA_DRIVE_POR_DEFECTO.trim().replace(/'/g, "\\'");
+  if (!exigirCarpetaDriveConfigurada(res)) return;
+  const folderId = CARPETA_DRIVE_POR_DEFECTO.replace(/'/g, "\\'");
 
   try {
     const drive = crearClienteDrive();
-    const rawFiles = await listarTodosLosArchivosDrive(drive, `'${folderId}' in parents and trashed = false`, 'files(id, name, mimeType, shortcutDetails)');
+    const rawFiles = await listarTodosLosArchivosDrive(
+      drive,
+      `'${folderId}' in parents and trashed = false`,
+      'files(id, name, mimeType, shortcutDetails)'
+    );
     const files = normalizarArchivosDrive(rawFiles).filter((f) => f.mimeType !== 'application/vnd.google-apps.folder');
     return res.status(200).json({
       status: 'success',
@@ -1726,13 +1734,31 @@ app.get('/api/drive/pdfs', exigirSesionEnBase, exigirRol(['administrador', 'usua
   }
 });
 
-app.get('/api/drive/archivo/:id', exigirSesionEnBase, async (req, res) => {
+app.get('/api/drive/archivo/:id', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
+  if (!exigirCarpetaDriveConfigurada(res)) return;
   const fileId = String(req.params?.id || '').trim();
   if (!fileId) return res.status(400).json({ status: 'error', mensaje: 'Falta el ID del archivo.' });
 
   try {
     const drive = crearClienteDrive();
-    await conTimeout(drive.files.get({ fileId, fields: 'id', supportsAllDrives: true }), 12000);
+    const meta = await conTimeout(
+      drive.files.get({ fileId, fields: 'id, parents', supportsAllDrives: true }),
+      12000
+    );
+
+    const padres = Array.isArray(meta.data?.parents) ? meta.data.parents : [];
+    const carpetaRaizEscapada = CARPETA_DRIVE_POR_DEFECTO.replace(/'/g, "\\'");
+    const subcarpetas = await listarTodosLosArchivosDrive(
+      drive,
+      `'${carpetaRaizEscapada}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+      'files(id)'
+    );
+    const carpetasPermitidas = new Set([CARPETA_DRIVE_POR_DEFECTO, ...subcarpetas.map((c) => c.id)].filter(Boolean));
+
+    if (!padres.some((p) => carpetasPermitidas.has(p))) {
+      return res.status(403).json({ status: 'error', mensaje: 'Archivo fuera de la carpeta autorizada.' });
+    }
+
     const streamResp = await conTimeout(
       drive.files.get({ fileId, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' }),
       15000
@@ -1775,6 +1801,7 @@ if (require.main === module) {
 }
 
 module.exports = app;
+
 
 
 

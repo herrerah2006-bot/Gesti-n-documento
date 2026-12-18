@@ -1,18 +1,30 @@
-const CARPETA_RAIZ_DRIVE_ID = "1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn";
-const URL_BACKEND_DRIVE = "https://gesti-n-documento.onrender.com";
-
-let carpetaActualId = CARPETA_RAIZ_DRIVE_ID;
+let carpetaActualAlias = "raiz";
 let historialCarpetas = [];
 let seleccionadosModal = new Map();
+const mapaAliasCarpetas = new Map([["raiz", "raiz"]]);
+let contadorAlias = 0;
+
+function registrarAliasCarpeta(idReal) {
+    if (!idReal || idReal === "raiz") return "raiz";
+    for (const [alias, real] of mapaAliasCarpetas.entries()) {
+        if (real === idReal) return alias;
+    }
+    contadorAlias += 1;
+    const nuevoAlias = `dir_${contadorAlias}`;
+    mapaAliasCarpetas.set(nuevoAlias, idReal);
+    return nuevoAlias;
+}
+
+function resolverIdDesdeAlias(alias) {
+    if (!alias || alias === "raiz") return "";
+    return mapaAliasCarpetas.get(alias) || "";
+}
 
 function obtenerBaseBackendDrive() {
-    if (URL_BACKEND_DRIVE.trim()) {
-        return URL_BACKEND_DRIVE.trim().replace(/\/+$/, "");
-    }
     if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
         return "http://localhost:3000";
     }
-    return window.location.origin;
+    return "";
 }
 
 function obtenerHeadersDrive() {
@@ -50,7 +62,7 @@ function iniciarImportacionDrive() {
 }
 
 function abrirSelectorDrive() {
-    carpetaActualId = CARPETA_RAIZ_DRIVE_ID;
+    carpetaActualAlias = "raiz";
     historialCarpetas = [];
     seleccionadosModal.clear();
 
@@ -94,7 +106,7 @@ function abrirSelectorDrive() {
     }
 
     modal.classList.remove("hidden");
-    cargarContenidoCarpetaDrive(carpetaActualId, "Carpeta compartida");
+    cargarContenidoCarpetaDrive("raiz", "Carpeta compartida");
 }
 
 function cerrarModalDrive() {
@@ -102,8 +114,8 @@ function cerrarModalDrive() {
     if (modal) modal.classList.add("hidden");
 }
 
-async function cargarContenidoCarpetaDrive(folderId, nombreCarpeta) {
-    carpetaActualId = folderId;
+async function cargarContenidoCarpetaDrive(aliasCarpeta, nombreCarpeta) {
+    carpetaActualAlias = aliasCarpeta || "raiz";
     document.getElementById("rutaCarpetaDrive").textContent = nombreCarpeta;
     document.getElementById("btnVolverCarpetaDrive").disabled = historialCarpetas.length === 0;
 
@@ -112,7 +124,7 @@ async function cargarContenidoCarpetaDrive(folderId, nombreCarpeta) {
 
     try {
         const base = obtenerBaseBackendDrive();
-        const resp = await fetchDrive(`${base}/api/drive/listar?folderId=${encodeURIComponent(folderId)}`);
+        const resp = await fetchDrive(`${base}/api/drive/listar`);
 
         if (!resp.ok) {
             contenedor.innerHTML = `<div class="p-4 text-center text-red-600">No se pudo leer Google Drive desde el servidor.</div>`;
@@ -130,6 +142,7 @@ async function cargarContenidoCarpetaDrive(folderId, nombreCarpeta) {
         contenedor.innerHTML = "";
         items.forEach(item => {
             const esCarpeta = item.mimeType === "application/vnd.google-apps.folder";
+            const aliasItem = registrarAliasCarpeta(item.id);
             const fila = document.createElement("div");
             fila.className = "flex items-center justify-between px-4 py-2 hover:bg-slate-50 gap-2";
 
@@ -138,13 +151,13 @@ async function cargarContenidoCarpetaDrive(folderId, nombreCarpeta) {
 
             const check = document.createElement("input");
             check.type = "checkbox";
-            check.checked = seleccionadosModal.has(item.id);
+            check.checked = seleccionadosModal.has(aliasItem);
             check.className = "cursor-pointer";
             check.onchange = () => {
                 if (check.checked) {
-                    seleccionadosModal.set(item.id, item);
+                    seleccionadosModal.set(aliasItem, { ...item, alias: aliasItem });
                 } else {
-                    seleccionadosModal.delete(item.id);
+                    seleccionadosModal.delete(aliasItem);
                 }
                 actualizarContadorDrive();
             };
@@ -164,10 +177,10 @@ async function cargarContenidoCarpetaDrive(folderId, nombreCarpeta) {
                 btnAbrir.textContent = "Abrir →";
                 btnAbrir.onclick = () => {
                     historialCarpetas.push({
-                        id: carpetaActualId,
+                        alias: carpetaActualAlias,
                         nombre: nombreCarpeta
                     });
-                    cargarContenidoCarpetaDrive(item.id, `${nombreCarpeta} / ${item.name}`);
+                    cargarContenidoCarpetaDrive(aliasItem, `${nombreCarpeta} / ${item.name}`);
                 };
                 fila.appendChild(btnAbrir);
             }
@@ -185,7 +198,7 @@ async function cargarContenidoCarpetaDrive(folderId, nombreCarpeta) {
 function volverCarpetaDrive() {
     const anterior = historialCarpetas.pop();
     if (anterior) {
-        cargarContenidoCarpetaDrive(anterior.id, anterior.nombre);
+        cargarContenidoCarpetaDrive(anterior.alias, anterior.nombre);
     }
 }
 
@@ -206,10 +219,13 @@ async function importarSeleccionModalDrive() {
 
     for (const item of seleccionados) {
         if (item.mimeType === "application/vnd.google-apps.folder") {
-            const pdfsCarpeta = await listarPdfsEnCarpeta(item.id);
+            const pdfsCarpeta = await listarPdfsEnCarpeta();
             listaFinalPdfs.push(...pdfsCarpeta);
         } else if (item.mimeType === "application/pdf") {
-            listaFinalPdfs.push({ id: item.id, name: item.name });
+            const idReal = item.id || resolverIdDesdeAlias(item.alias);
+            if (idReal) {
+                listaFinalPdfs.push({ id: idReal, name: item.name });
+            }
         }
     }
 
@@ -240,10 +256,10 @@ async function importarSeleccionModalDrive() {
     }
 }
 
-async function listarPdfsEnCarpeta(folderId) {
+async function listarPdfsEnCarpeta() {
     try {
         const base = obtenerBaseBackendDrive();
-        const resp = await fetchDrive(`${base}/api/drive/pdfs?folderId=${encodeURIComponent(folderId)}`);
+        const resp = await fetchDrive(`${base}/api/drive/pdfs`);
         if (!resp.ok) return [];
         const json = await resp.json();
         return json.files || json.pdfs || [];
