@@ -57,20 +57,25 @@ function conTimeout(promesa, ms, mensajeError = 'La operación tardó demasiado 
   return Promise.race([promesa, timeoutPromesa]).finally(() => clearTimeout(timer));
 }
 
-const origenesPermitidos = [
-  FRONTEND_URL,
+const origenesPermitidos = new Set([
+  FRONTEND_URL.replace(/\/+$/, ''),
   'https://gestor-documental-teal.vercel.app',
   'http://localhost:3000',
   'http://localhost:5500',
   'http://127.0.0.1:5500',
-];
+]);
 
 const corsOptions = {
   origin(origin, callback) {
-    if (!origin || origenesPermitidos.includes(origin)) {
+    if (!origin) return callback(null, true);
+    const limpio = origin.replace(/\/+$/, '');
+    if (
+      origenesPermitidos.has(limpio) ||
+      /^https:\/\/gestor-documental-[a-z0-9-]+-dom-40dc\.vercel\.app$/i.test(limpio)
+    ) {
       return callback(null, true);
     }
-    return callback(new Error('Origen no permitido por CORS'));
+    return callback(null, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -79,6 +84,7 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
@@ -1674,7 +1680,7 @@ app.post('/api/control-tiempos', exigirSesionEnBase, exigirRol(['administrador',
           hora_fin_1 = VALUES(hora_inicio_1),
           cantidad_2 = cantidad_2 + VALUES(cantidad_2),
           hora_inicio_2 = VALUES(hora_inicio_2),
-          hora_fin_2 = VALUES(hora_fin_2),
+          hora_fin_2 = VALUES(hora_inicio_2),
           horas_porcentaje = VALUES(horas_porcentaje),
           horas_por_proceso = VALUES(horas_por_proceso),
           total_horas = VALUES(total_horas)`,
@@ -2027,6 +2033,16 @@ app.get('/', (req, res) => {
   return res.status(200).json({ status: 'ok', servicio: 'GestorDocumental API' });
 });
 
+// Manejador de errores JSON (evita respuestas vacías o HTML en fallos)
+app.use((err, req, res, next) => {
+  console.error('❌ [EXPRESS ERROR]:', err?.message || err);
+  if (res.headersSent) return next(err);
+  return res.status(err?.status || 500).json({
+    status: 'error',
+    mensaje: err?.message || 'Error interno del servidor.',
+  });
+});
+
 process.on('unhandledRejection', (reason) => {
   console.error('❌ [UNHANDLED REJECTION]:', reason);
 });
@@ -2046,3 +2062,4 @@ if (require.main === module) {
 }
 
 module.exports = app;
+
