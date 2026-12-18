@@ -18,7 +18,7 @@ const MAILJET_SECRET_KEY = process.env.MAILJET_SECRET_KEY || '';
 const MAILJET_FROM_EMAIL = process.env.MAILJET_FROM_EMAIL || CORREO_ADMIN_DESTINO;
 const MAILJET_FROM_NAME = process.env.MAILJET_FROM_NAME || 'Centro de Gestión Documental';
 const MAX_ADMINISTRADORES = 3;
-const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '';
+const CARPETA_DRIVE_POR_DEFECTO = process.env.DRIVE_FOLDER_ID || '1Jh8kqtIvOgTnOJJusxYhpiw8Ttu_cFVn';
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
 const TTL_CACHE_SESION_MS = 5000;
 const NOMBRE_COOKIE_SESION = 'gd_session';
@@ -1645,7 +1645,7 @@ app.delete('/api/control-tiempos/:id', exigirSesionEnBase, exigirRol(['administr
   }
 });
 
-// 8. Google Drive (ignora folderId de query, exige rol operativo y oculta IDs de carpeta)
+// 8. Google Drive (usa carpeta por defecto si falta env, exige rol operativo y oculta IDs de carpeta)
 async function listarTodosLosArchivosDrive(drive, q, fields) {
   const todos = [];
   let pageToken = undefined;
@@ -1692,9 +1692,6 @@ function normalizarArchivosDrive(rawFiles) {
 }
 
 app.get('/api/drive/listar', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
-  if (!CARPETA_DRIVE_POR_DEFECTO.trim()) {
-    return res.status(500).json({ status: 'error', mensaje: 'Carpeta de Drive no configurada en servidor.' });
-  }
   const folderId = CARPETA_DRIVE_POR_DEFECTO.trim().replace(/'/g, "\\'");
 
   try {
@@ -1712,9 +1709,6 @@ app.get('/api/drive/listar', exigirSesionEnBase, exigirRol(['administrador', 'us
 });
 
 app.get('/api/drive/pdfs', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
-  if (!CARPETA_DRIVE_POR_DEFECTO.trim()) {
-    return res.status(500).json({ status: 'error', mensaje: 'Carpeta de Drive no configurada en servidor.' });
-  }
   const folderId = CARPETA_DRIVE_POR_DEFECTO.trim().replace(/'/g, "\\'");
 
   try {
@@ -1781,6 +1775,7 @@ if (require.main === module) {
 }
 
 module.exports = app;
+
 
 
 
