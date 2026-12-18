@@ -550,7 +550,17 @@ function crearClienteDrive() {
   const scopes = ['https://www.googleapis.com/auth/drive.readonly'];
 
   if (process.env.GOOGLE_CREDENTIALS_JSON) {
-    const credentials = JSON.parse(process.env.GOOGLE_CREDENTIALS_JSON);
+    let credentials;
+    try {
+      const rawJson = String(process.env.GOOGLE_CREDENTIALS_JSON).trim();
+      credentials = JSON.parse(rawJson);
+      if (credentials && typeof credentials.private_key === 'string') {
+        credentials.private_key = credentials.private_key.replace(/\\n/g, '\n');
+      }
+    } catch (err) {
+      throw new Error(`GOOGLE_CREDENTIALS_JSON inválido: ${err.message}`);
+    }
+
     const auth = new google.auth.GoogleAuth({
       credentials,
       scopes,
@@ -1526,10 +1536,10 @@ app.post('/api/control-tiempos', exigirSesionEnBase, exigirRol(['administrador',
          ON DUPLICATE KEY UPDATE
           cantidad_1 = VALUES(cantidad_1),
           hora_inicio_1 = VALUES(hora_inicio_1),
-          hora_fin_1 = VALUES(hora_inicio_1),
+          hora_fin_1 = VALUES(hora_fin_1),
           cantidad_2 = cantidad_2 + VALUES(cantidad_2),
           hora_inicio_2 = VALUES(hora_inicio_2),
-          hora_fin_2 = VALUES(hora_inicio_2),
+          hora_fin_2 = VALUES(hora_fin_2),
           horas_porcentaje = VALUES(horas_porcentaje),
           horas_por_proceso = VALUES(horas_por_proceso),
           total_horas = VALUES(total_horas)`,
