@@ -32,8 +32,7 @@ function crearAuthRouter() {
   router.get('/auth/sesion', async (req, res) => {
     try {
       const sesion = await obtenerSesionDesdeBase(req);
-      const rol = String(sesion?.rol || '').trim().toLowerCase();
-      if (!sesion || !ROLES_VALIDOS.has(rol)) {
+      if (!sesion) {
         limpiarCookieSesion(req, res);
         return res.status(401).json({ autenticado: false, usuario: null, rol: null });
       }
@@ -41,7 +40,7 @@ function crearAuthRouter() {
         autenticado: true,
         usuario: sesion.usuario,
         correo: censurarValor(),
-        rol,
+        rol: sesion.rol,
         contrasena: censurarValor(),
         activo: sesion.activo,
         debeCambiarClave: sesion.debeCambiarClave,
@@ -57,13 +56,9 @@ function crearAuthRouter() {
     const payload = verificarTokenSesion(cookies[NOMBRE_COOKIE_SESION]);
     if (payload?.usuario) {
       const claveUsuario = String(payload.usuario).trim();
-      const rolPayload = String(payload.rol || '').trim().toLowerCase();
       invalidarCacheSesionUsuario(claveUsuario);
       ESTADO_INDEX_POR_USUARIO.delete(claveUsuario);
-      req.sesion = {
-        usuario: claveUsuario,
-        rol: ROLES_VALIDOS.has(rolPayload) ? rolPayload : 'usuario',
-      };
+      req.sesion = { usuario: claveUsuario, rol: payload.rol || 'usuario' };
       await registrarAuditoria(req, 'LOGOUT', claveUsuario, 'Cierre de sesión');
     }
     limpiarCookieSesion(req, res);
