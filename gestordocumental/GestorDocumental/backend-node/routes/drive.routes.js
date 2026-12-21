@@ -60,17 +60,45 @@ function crearDriveRouter() {
         conTimeout(drive.files.get({ fileId, fields: 'id, mimeType, parents, shortcutDetails', supportsAllDrives: true }), 12000)
       );
 
-      const padres = Array.isArray(meta.data?.parents) ? meta.data.parents : [];
+      const esShortcut = meta.data?.mimeType === 'application/vnd.google-apps.shortcut';
+      const idDescarga = esShortcut && meta.data?.shortcutDetails?.targetId
+        ? String(meta.data.shortcutDetails.targetId).trim()
+        : fileId;
+
+      const metaObjetivo = idDescarga !== fileId
+        ? await ejecutarConLimiteDrive(() =>
+            conTimeout(drive.files.get({ fileId: idDescarga, fields: 'id, mimeType, parents', supportsAllDrives: true }), 12000)
+          )
+        : meta;
+
+      const padres = [
+        ...(Array.isArray(meta.data?.parents) ? meta.data.parents : []),
+        ...(Array.isArray(metaObjetivo.data?.parents) ? metaObjetivo.data.parents : []),
+      ];
+
       const permitidas = await obtenerCarpetasPermitidas(drive, CARPETA_DRIVE_POR_DEFECTO);
-      if (!padres.some((p) => permitidas.has(p))) {
+      if (CARPETA_DRIVE_POR_DEFECTO) {
+        permitidas.add(CARPETA_DRIVE_POR_DEFECTO);
+      }
+
+      const autorizado = padres.length === 0
+        ? true
+        : padres.some((p) => permitidas.has(p));
+
+      if (!autorizado) {
         return res.status(403).json({ status: 'error', mensaje: 'Archivo fuera de la carpeta autorizada.' });
       }
 
-      const mimeEfectivo = meta.data?.mimeType === 'application/vnd.google-apps.shortcut' ? meta.data?.shortcutDetails?.targetMimeType : meta.data?.mimeType;
-      if (mimeEfectivo !== 'application/pdf') return res.status(415).json({ status: 'error', mensaje: 'Solo se permite transmitir archivos PDF.' });
+      const mimeEfectivo = esShortcut
+        ? (meta.data?.shortcutDetails?.targetMimeType || metaObjetivo.data?.mimeType)
+        : meta.data?.mimeType;
+
+      if (mimeEfectivo !== 'application/pdf') {
+        return res.status(415).json({ status: 'error', mensaje: 'Solo se permite transmitir archivos PDF.' });
+      }
 
       const streamResp = await ejecutarConLimiteDrive(() =>
-        conTimeout(drive.files.get({ fileId, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' }), 15000)
+        conTimeout(drive.files.get({ fileId: idDescarga, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' }), 15000)
       );
 
       const nombreSeguro = `documento_${crypto.randomBytes(3).toString('hex')}.pdf`;
