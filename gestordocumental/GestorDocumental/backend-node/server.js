@@ -23,22 +23,49 @@ const CARPETA_DRIVE_POR_DEFECTO = String(process.env.DRIVE_FOLDER_ID || '').trim
 const TTL_SOLICITUD_MS = 24 * 60 * 60 * 1000;
 const TTL_CACHE_SESION_MS = 5000;
 const NOMBRE_COOKIE_SESION = 'gd_session';
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update(`${CORREO_ADMIN_DESTINO}|${process.env.DB_PASSWORD || 'gd_secret_key'}`).digest('hex');
+const ES_PRODUCCION = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER);
+
+function resolverSecretoSesion() {
+  const secretoEnv = String(process.env.SESSION_SECRET || '').trim();
+  if (secretoEnv.length >= 24) {
+    return secretoEnv;
+  }
+  if (ES_PRODUCCION) {
+    console.error('❌ [SEGURIDAD] SESSION_SECRET faltante o muy corto en producción (mínimo 24 caracteres).');
+    process.exit(1);
+  }
+  return crypto
+    .createHash('sha256')
+    .update(`dev|${CORREO_ADMIN_DESTINO}|${process.env.DB_PASSWORD || 'gd_dev_secret'}`)
+    .digest('hex');
+}
+
+const SESSION_SECRET = resolverSecretoSesion();
 const ROLES_VALIDOS = new Set(['administrador', 'usuario', 'lector']);
 const BCRYPT_ROUNDS = 10;
 const MAX_PDF_DATA_URL_CHARS = 12_000_000;
+const MAX_INTENTOS_TOKEN_ACTIVACION = 5;
+
+const VISTAS_PRIVADAS = new Set([
+  '/reporte.html',
+  '/inicio.html',
+  '/busqueda.html',
+  '/control-tiempos.html',
+]);
 
 const SOLICITUDES_PENDIENTES = new Map();
 const CACHE_SESIONES = new Map();
 const ESTADO_INDEX_POR_USUARIO = new Map();
 const INTENTOS_LOGIN = new Map();
+const INTENTOS_REGISTRO = new Map();
+const INTENTOS_ACTIVACION = new Map();
 let clienteDriveCache = null;
 
 function limpiarSolicitudesVencidas() {
   const ahora = Date.now();
   for (const [clave, valor] of SOLICITUDES_PENDIENTES.entries()) {
-    const referencia = valor?.aprobadoEn || valor?.creadoEn || 0;
-    if (ahora - referencia > TTL_SOLICITUD_MS) {
+    const expiraEn = Number(valor?.expiraEn || ((valor?.aprobadoEn || valor?.creadoEn || 0) + TTL_SOLICITUD_MS));
+    if (ahora > expiraEn) {
       SOLICITUDES_PENDIENTES.delete(clave);
     }
   }
@@ -50,6 +77,16 @@ function limpiarSolicitudesVencidas() {
   for (const [clave, entry] of INTENTOS_LOGIN.entries()) {
     if (ahora > entry.bloqueadoHasta && ahora - entry.ultimoIntento > 15 * 60 * 1000) {
       INTENTOS_LOGIN.delete(clave);
+    }
+  }
+  for (const [clave, entry] of INTENTOS_REGISTRO.entries()) {
+    if (ahora > entry.resetEn) {
+      INTENTOS_REGISTRO.delete(clave);
+    }
+  }
+  for (const [clave, entry] of INTENTOS_ACTIVACION.entries()) {
+    if (ahora > entry.bloqueadoHasta && ahora - entry.ultimoIntento > 15 * 60 * 1000) {
+      INTENTOS_ACTIVACION.delete(clave);
     }
   }
 }
@@ -93,6 +130,10 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://gestor-documental-teal.vercel.app http://localhost:3000; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  );
   if (req.path.startsWith('/api/')) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
@@ -102,6 +143,11 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+
+function obtenerClaveIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.ip || 'unknown';
+}
 
 function blindarRutasApiDirectas(req, res, next) {
   const ruta = String(req.path || '').toLowerCase();
@@ -216,7 +262,7 @@ function verificarTokenSesion(token) {
 }
 
 function esPeticionSegura(req) {
-  return req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
+  return req.secure || req.headers['x-forwarded-proto'] === 'https' || ES_PRODUCCION;
 }
 
 function obtenerOpcionesCookieSesion(req) {
@@ -295,6 +341,20 @@ async function obtenerSesionDesdeBase(req) {
   return sesion;
 }
 
+async function registrarAuditoria(req, evento, objetivo = '', detalle = '') {
+  try {
+    const actor = req.sesion?.usuario || 'anonimo';
+    const rol = req.sesion?.rol || 'sin_sesion';
+    const ip = obtenerClaveIp(req).slice(0, 64);
+    await pool.query(
+      'INSERT INTO auditoria_seguridad (actor, rol, evento, objetivo, detalle, ip) VALUES (?, ?, ?, ?, ?, ?)',
+      [actor, rol, String(evento).slice(0, 64), String(objetivo).slice(0, 128), String(detalle).slice(0, 255), ip]
+    );
+  } catch (_) {
+    // No interrumpe el flujo si la tabla opcional de auditoría aún no está creada.
+  }
+}
+
 async function exigirSesionEnBase(req, res, next) {
   try {
     const sesion = await obtenerSesionDesdeBase(req);
@@ -328,11 +388,6 @@ function exigirRol(rolesPermitidos) {
     }
     return next();
   };
-}
-
-function obtenerClaveIp(req) {
-  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  return fwd || req.ip || 'unknown';
 }
 
 function controlarRateLimitLogin(req, res, next) {
@@ -369,6 +424,51 @@ function limpiarRateLimitLogin(clave) {
   if (clave) INTENTOS_LOGIN.delete(clave);
 }
 
+function controlarRateLimitRegistro(req, res, next) {
+  const ip = obtenerClaveIp(req);
+  const ahora = Date.now();
+  const actual = INTENTOS_REGISTRO.get(ip);
+  if (!actual || ahora > actual.resetEn) {
+    INTENTOS_REGISTRO.set(ip, { count: 1, resetEn: ahora + 15 * 60 * 1000 });
+    return next();
+  }
+  actual.count += 1;
+  if (actual.count > 8) {
+    return res.status(429).json({
+      status: 'error',
+      mensaje: 'Demasiadas solicitudes de registro. Intenta en unos minutos.',
+    });
+  }
+  return next();
+}
+
+function controlarRateLimitActivacion(req, res, next) {
+  const clave = `${obtenerClaveIp(req)}:${String(req.body?.token || '').trim()}`;
+  const ahora = Date.now();
+  const actual = INTENTOS_ACTIVACION.get(clave);
+  if (actual && ahora < actual.bloqueadoHasta) {
+    const segundos = Math.ceil((actual.bloqueadoHasta - ahora) / 1000);
+    return res.status(429).json({
+      status: 'error',
+      mensaje: `Demasiados intentos de activación. Espera ${segundos}s.`,
+    });
+  }
+  req.claveRateLimitActivacion = clave;
+  return next();
+}
+
+function registrarFalloActivacion(clave) {
+  if (!clave) return;
+  const ahora = Date.now();
+  const actual = INTENTOS_ACTIVACION.get(clave) || { fallos: 0, bloqueadoHasta: 0, ultimoIntento: ahora };
+  actual.fallos += 1;
+  actual.ultimoIntento = ahora;
+  if (actual.fallos >= MAX_INTENTOS_TOKEN_ACTIVACION) {
+    actual.bloqueadoHasta = ahora + 10 * 60 * 1000;
+  }
+  INTENTOS_ACTIVACION.set(clave, actual);
+}
+
 function resolverCarpetaFrontend() {
   if (process.env.FRONTEND_DIR) {
     return path.resolve(process.env.FRONTEND_DIR);
@@ -390,6 +490,24 @@ function resolverCarpetaFrontend() {
 }
 
 const carpetaFrontend = resolverCarpetaFrontend();
+
+// Guardia de vistas privadas en servidor antes de servir archivos estáticos.
+app.use(async (req, res, next) => {
+  const ruta = String(req.path || '').toLowerCase();
+  if (!VISTAS_PRIVADAS.has(ruta)) return next();
+
+  try {
+    const sesion = await obtenerSesionDesdeBase(req);
+    if (!sesion) {
+      limpiarCookieSesion(req, res);
+      return res.redirect(302, '/login.html');
+    }
+    return next();
+  } catch (_) {
+    return res.redirect(302, '/login.html');
+  }
+});
+
 if (carpetaFrontend) {
   app.use(express.static(carpetaFrontend, { index: false }));
 }
@@ -464,11 +582,7 @@ async function enviarCorreo(para, asunto, texto) {
                 Email: MAILJET_FROM_EMAIL,
                 Name: MAILJET_FROM_NAME,
               },
-              To: [
-                {
-                  Email: para,
-                },
-              ],
+              To: [{ Email: para }],
               Subject: asunto,
               TextPart: texto,
             },
@@ -561,10 +675,7 @@ function crearClienteDrive() {
       throw new Error(`GOOGLE_CREDENTIALS_JSON inválido: ${err.message}`);
     }
 
-    const auth = new google.auth.GoogleAuth({
-      credentials,
-      scopes,
-    });
+    const auth = new google.auth.GoogleAuth({ credentials, scopes });
     clienteDriveCache = google.drive({ version: 'v3', auth });
     return clienteDriveCache;
   }
@@ -573,11 +684,7 @@ function crearClienteDrive() {
     ? path.resolve(process.env.GOOGLE_APPLICATION_CREDENTIALS)
     : path.join(__dirname, 'service-account.json');
 
-  const auth = new google.auth.GoogleAuth({
-    keyFile,
-    scopes,
-  });
-
+  const auth = new google.auth.GoogleAuth({ keyFile, scopes });
   clienteDriveCache = google.drive({ version: 'v3', auth });
   return clienteDriveCache;
 }
@@ -632,20 +739,25 @@ app.get('/api/auth/sesion', async (req, res) => {
   }
 });
 
-app.post('/api/auth/logout', (req, res) => {
+async function manejarLogout(req, res) {
   const cookies = parsearCookies(req);
   const payload = verificarTokenSesion(cookies[NOMBRE_COOKIE_SESION]);
   if (payload?.usuario) {
     const claveUsuario = String(payload.usuario).trim();
     invalidarCacheSesionUsuario(claveUsuario);
     ESTADO_INDEX_POR_USUARIO.delete(claveUsuario);
+    req.sesion = { usuario: claveUsuario, rol: payload.rol || 'usuario' };
+    await registrarAuditoria(req, 'LOGOUT', claveUsuario, 'Cierre de sesión');
   }
   limpiarCookieSesion(req, res);
   return res.status(200).json({
     status: 'success',
     autenticado: false,
   });
-});
+}
+
+app.post('/api/auth/logout', manejarLogout);
+app.post('/api/usuarios/logout', manejarLogout);
 
 app.get('/api/indexamiento/estado', exigirSesionEnBase, (req, res) => {
   const usuario = String(req.sesion?.usuario || '').trim();
@@ -732,10 +844,7 @@ app.get('/api/usuarios/contador-si', exigirSesionEnBase, async (req, res) => {
   const objetivo = esAdmin && solicitado ? solicitado : String(req.sesion?.usuario || '').trim();
 
   if (!objetivo) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'Usuario no especificado.',
-    });
+    return res.status(400).json({ status: 'error', mensaje: 'Usuario no especificado.' });
   }
 
   try {
@@ -749,10 +858,7 @@ app.get('/api/usuarios/contador-si', exigirSesionEnBase, async (req, res) => {
     );
 
     if (!rows.length) {
-      return res.status(404).json({
-        status: 'error',
-        mensaje: 'Usuario no encontrado.',
-      });
+      return res.status(404).json({ status: 'error', mensaje: 'Usuario no encontrado.' });
     }
 
     const valor = Math.max(0, normalizarEntero(rows[0].contador_si, 0));
@@ -764,10 +870,7 @@ app.get('/api/usuarios/contador-si', exigirSesionEnBase, async (req, res) => {
     });
   } catch (err) {
     console.error('❌ [GET /api/usuarios/contador-si] Error:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: 'Error al consultar contador_si en MySQL.',
-    });
+    return res.status(500).json({ status: 'error', mensaje: 'Error al consultar contador_si en MySQL.' });
   }
 });
 
@@ -779,11 +882,7 @@ app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
       : 'SELECT id, usuario_cedula, rol, activo, debe_cambiar_clave, COALESCE(contador_si, 0) AS contador_si, fecha_creacion FROM usuarios WHERE usuario_cedula = ? LIMIT 1';
     const params = esAdmin ? [] : [req.sesion.usuario];
 
-    const [rows] = await conTimeout(
-      pool.query(sql, params),
-      12000,
-      'Timeout al consultar usuarios en MySQL.'
-    );
+    const [rows] = await conTimeout(pool.query(sql, params), 12000, 'Timeout al consultar usuarios en MySQL.');
 
     const data = rows.map((fila) => ({
       id: Number(fila.id),
@@ -800,10 +899,7 @@ app.get('/api/usuarios', exigirSesionEnBase, async (req, res) => {
     return res.status(200).json(data);
   } catch (err) {
     console.error('❌ [GET /api/usuarios] Error al consultar usuario:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: 'Error o lentitud al consultar usuario en MySQL.',
-    });
+    return res.status(500).json({ status: 'error', mensaje: 'Error o lentitud al consultar usuario en MySQL.' });
   }
 });
 
@@ -815,10 +911,7 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
   const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
 
   if (!usuarioCedula || !contrasena || !ROLES_VALIDOS.has(rol)) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'Faltan usuario_cedula, contrasena o rol válido.',
-    });
+    return res.status(400).json({ status: 'error', mensaje: 'Faltan usuario_cedula, contrasena o rol válido.' });
   }
 
   try {
@@ -834,6 +927,7 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
       'Timeout al crear usuario en MySQL.'
     );
     invalidarCacheSesionUsuario(usuarioCedula);
+    await registrarAuditoria(req, 'USUARIO_CREAR', usuarioCedula, `rol=${rol}`);
     return res.status(201).json({
       status: 'success',
       id: result.insertId,
@@ -846,10 +940,7 @@ app.post('/api/usuarios', exigirSesionEnBase, exigirRol(['administrador']), asyn
     });
   } catch (err) {
     console.error('❌ [POST /api/usuarios] Error al crear usuario:', err);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: 'Error o lentitud al crear usuario en MySQL.',
-    });
+    return res.status(500).json({ status: 'error', mensaje: 'Error o lentitud al crear usuario en MySQL.' });
   }
 });
 
@@ -862,10 +953,7 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
   const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
 
   if (!id || !usuarioCedula || !ROLES_VALIDOS.has(rol)) {
-    return res.status(400).json({
-      status: 'error',
-      mensaje: 'ID, nombre de usuario o rol inválido.',
-    });
+    return res.status(400).json({ status: 'error', mensaje: 'ID, nombre de usuario o rol inválido.' });
   }
 
   try {
@@ -876,10 +964,7 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
     );
 
     if (!actualRows.length) {
-      return res.status(404).json({
-        status: 'error',
-        mensaje: `No se encontró el usuario con ID ${id} en MySQL.`,
-      });
+      return res.status(404).json({ status: 'error', mensaje: `No se encontró el usuario con ID ${id} en MySQL.` });
     }
 
     const correoFinal = correo || actualRows[0].correo || `${usuarioCedula.toLowerCase().replace(/\s+/g, '')}@gestor.local`;
@@ -897,24 +982,16 @@ app.put('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), a
     );
 
     if (!result || result.affectedRows === 0) {
-      return res.status(404).json({
-        status: 'error',
-        mensaje: `No se encontró el usuario con ID ${id} en MySQL.`,
-      });
+      return res.status(404).json({ status: 'error', mensaje: `No se encontró el usuario con ID ${id} en MySQL.` });
     }
 
     invalidarCacheSesionUsuario(actualRows[0].usuario_cedula);
     invalidarCacheSesionUsuario(usuarioCedula);
-    return res.status(200).json({
-      status: 'success',
-      mensaje: 'Usuario y contraseña actualizados en MySQL correctamente.',
-    });
+    await registrarAuditoria(req, 'USUARIO_ACTUALIZAR', usuarioCedula, `id=${id}, rol=${rol}, activo=${activo}`);
+    return res.status(200).json({ status: 'success', mensaje: 'Usuario y contraseña actualizados en MySQL correctamente.' });
   } catch (err) {
     console.error(`❌ [PUT /api/usuarios/${id}] FALLO DE CONEXIÓN O CONSULTA A MYSQL:`, err.message);
-    return res.status(500).json({
-      status: 'error',
-      mensaje: 'Falló la conexión o actualización en MySQL.',
-    });
+    return res.status(500).json({ status: 'error', mensaje: 'Falló la conexión o actualización en MySQL.' });
   }
 });
 
@@ -938,9 +1015,11 @@ app.delete('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador'])
     if (!result || result.affectedRows === 0) {
       return res.status(404).json({ status: 'error', mensaje: 'Usuario no encontrado.' });
     }
-    if (targetRows[0]?.usuario_cedula) {
-      invalidarCacheSesionUsuario(targetRows[0].usuario_cedula);
+    const eliminado = targetRows[0]?.usuario_cedula || '';
+    if (eliminado) {
+      invalidarCacheSesionUsuario(eliminado);
     }
+    await registrarAuditoria(req, 'USUARIO_ELIMINAR', eliminado || String(id), `id=${id}`);
     return res.status(200).json({ status: 'success', mensaje: 'Usuario eliminado correctamente.' });
   } catch (err) {
     console.error(`❌ [DELETE /api/usuarios/${id}] Error:`, err.message);
@@ -948,7 +1027,7 @@ app.delete('/api/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador'])
   }
 });
 
-app.post('/api/usuarios/registro', async (req, res) => {
+app.post('/api/usuarios/registro', controlarRateLimitRegistro, async (req, res) => {
   limpiarSolicitudesVencidas();
   const correo = String(req.body?.correo || '').trim().toLowerCase();
   const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
@@ -990,6 +1069,7 @@ app.post('/api/usuarios/registro', async (req, res) => {
     const usuarioGenerado = await resolverUsuarioUnico(correo);
     const contrasenaTemporal = generarContrasenaSistema();
     const enlaceAprobacion = `${FRONTEND_URL}/login.html?aprobarToken=${encodeURIComponent(token)}`;
+    const ahora = Date.now();
 
     SOLICITUDES_PENDIENTES.set(token, {
       token,
@@ -999,7 +1079,8 @@ app.post('/api/usuarios/registro', async (req, res) => {
       contrasenaTemporal,
       enlaceAprobacion,
       estado: 'pendiente_aprobacion',
-      creadoEn: Date.now(),
+      creadoEn: ahora,
+      expiraEn: ahora + TTL_SOLICITUD_MS,
     });
 
     const cuerpoAdmin =
@@ -1089,6 +1170,7 @@ app.post('/api/usuarios/aprobar', exigirSesionEnBase, exigirRol(['administrador'
 
     const tokenActivacion = crypto.randomUUID();
     const enlaceActivacion = `${FRONTEND_URL}/login.html?activarToken=${encodeURIComponent(tokenActivacion)}`;
+    const ahora = Date.now();
 
     SOLICITUDES_PENDIENTES.delete(token);
     SOLICITUDES_PENDIENTES.set(tokenActivacion, {
@@ -1097,7 +1179,8 @@ app.post('/api/usuarios/aprobar', exigirSesionEnBase, exigirRol(['administrador'
       usuarioAsignado,
       enlaceActivacion,
       estado: 'esperando_activacion',
-      aprobadoEn: Date.now(),
+      aprobadoEn: ahora,
+      expiraEn: ahora + TTL_SOLICITUD_MS,
     });
 
     const cuerpoUsuario =
@@ -1112,6 +1195,8 @@ app.post('/api/usuarios/aprobar', exigirSesionEnBase, exigirRol(['administrador'
         console.error('❌ [APROBAR] Error enviando correo al usuario:', err.message);
       });
     });
+
+    await registrarAuditoria(req, 'SOLICITUD_APROBAR', usuarioAsignado, `rol=${solicitud.rol}`);
 
     return res.status(200).json({
       status: 'success',
@@ -1129,12 +1214,13 @@ app.post('/api/usuarios/aprobar', exigirSesionEnBase, exigirRol(['administrador'
   }
 });
 
-app.post('/api/usuarios/activar', async (req, res) => {
+app.post('/api/usuarios/activar', controlarRateLimitActivacion, async (req, res) => {
   limpiarSolicitudesVencidas();
   const token = String(req.body?.token || '').trim();
   const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
 
   if (!solicitud || solicitud.estado !== 'esperando_activacion') {
+    registrarFalloActivacion(req.claveRateLimitActivacion);
     return res.status(404).json({ status: 'error', mensaje: 'El enlace de activación no es válido o ya fue utilizado.' });
   }
 
@@ -1169,6 +1255,7 @@ app.post('/api/usuarios/activar', async (req, res) => {
 
     invalidarCacheSesionUsuario(solicitud.usuarioAsignado);
     SOLICITUDES_PENDIENTES.delete(token);
+    INTENTOS_ACTIVACION.delete(req.claveRateLimitActivacion);
 
     return res.status(200).json({
       status: 'success',
@@ -1234,10 +1321,14 @@ async function manejarLogin(req, res) {
     invalidarCacheSesionUsuario(userRow.usuario_cedula);
     establecerCookieSesion(req, res, { ...userRow, rol: rolLimpio });
 
+    const usuarioReal = String(userRow.usuario_cedula || '').trim();
+    req.sesion = { usuario: usuarioReal, rol: rolLimpio };
+    await registrarAuditoria(req, 'LOGIN_OK', usuarioReal, `rol=${rolLimpio}`);
+
     return res.status(200).json({
       status: 'success',
       autenticado: true,
-      usuario: String(userRow.usuario_cedula || '').trim(),
+      usuario: usuarioReal,
       correo: censurarValor(),
       rol: rolLimpio,
       contrasena: censurarValor(),
@@ -1280,6 +1371,7 @@ app.post('/api/usuarios/cambiar-clave', exigirSesionEnBase, async (req, res) => 
     );
 
     invalidarCacheSesionUsuario(usuario);
+    await registrarAuditoria(req, 'CAMBIO_CLAVE', usuario, 'Contraseña actualizada');
     return res.status(200).json({ status: 'success', mensaje: 'Contraseña actualizada correctamente.' });
   } catch (err) {
     console.error('❌ [CAMBIAR-CLAVE] Error:', err.message);
@@ -1361,6 +1453,7 @@ app.post('/api/clientes', exigirSesionEnBase, exigirRol(['administrador', 'usuar
     );
 
     const nuevoContadorSi = await ajustarContadorSiUsuario(usuarioIndexo, 1);
+    await registrarAuditoria(req, 'DOCUMENTO_CREAR', String(result.insertId), `folio=${String(body.nroContrato || '').trim()}`);
     return res.status(200).json({
       status: 'success',
       id: result.insertId,
@@ -1421,6 +1514,7 @@ app.put('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 'us
       'Timeout al actualizar documento en MySQL.'
     );
 
+    await registrarAuditoria(req, 'DOCUMENTO_ACTUALIZAR', String(id), `folio=${String(body.nroContrato || '').trim()}`);
     return res.status(200).json({ status: 'success', mensaje: 'Documento actualizado en MySQL correctamente.' });
   } catch (err) {
     console.error(`❌ [PUT /api/clientes/${id}] Error:`, err.message);
@@ -1488,6 +1582,7 @@ app.delete('/api/clientes/:id', exigirSesionEnBase, exigirRol(['administrador', 
       );
     }
 
+    await registrarAuditoria(req, 'DOCUMENTO_ELIMINAR', String(id), `dueno=${usuarioDueno}`);
     return res.status(200).json({
       status: 'success',
       contador_si: nuevoContadorSi,
@@ -1623,6 +1718,7 @@ app.delete('/api/control-tiempos/por-fecha', exigirSesionEnBase, exigirRol(['adm
     if (!result || result.affectedRows === 0) {
       return res.status(404).json({ status: 'error', mensaje: 'No se encontró la fila.' });
     }
+    await registrarAuditoria(req, 'TIEMPOS_ELIMINAR_FECHA', fechaTurno, 'Eliminación por fecha');
     return res.status(200).json({ status: 'success', mensaje: 'Fila eliminada de MySQL correctamente.' });
   } catch (err) {
     console.error('❌ [DELETE /api/control-tiempos/por-fecha] Error:', err.message);
@@ -1639,6 +1735,7 @@ app.delete('/api/control-tiempos/:id', exigirSesionEnBase, exigirRol(['administr
     if (!result || result.affectedRows === 0) {
       return res.status(404).json({ status: 'error', mensaje: 'Registro no encontrado.' });
     }
+    await registrarAuditoria(req, 'TIEMPOS_ELIMINAR', String(id), 'Eliminación por ID');
     return res.status(200).json({ status: 'success', mensaje: 'Control de tiempos eliminado.' });
   } catch (err) {
     console.error(`❌ [DELETE /api/control-tiempos/${id}] Error:`, err.message);
@@ -1756,7 +1853,7 @@ app.get('/api/drive/archivo/:id', exigirSesionEnBase, exigirRol(['administrador'
   try {
     const drive = crearClienteDrive();
     const meta = await conTimeout(
-      drive.files.get({ fileId, fields: 'id, parents', supportsAllDrives: true }),
+      drive.files.get({ fileId, fields: 'id, mimeType, parents, shortcutDetails', supportsAllDrives: true }),
       12000
     );
 
@@ -1771,6 +1868,15 @@ app.get('/api/drive/archivo/:id', exigirSesionEnBase, exigirRol(['administrador'
 
     if (!padres.some((p) => carpetasPermitidas.has(p))) {
       return res.status(403).json({ status: 'error', mensaje: 'Archivo fuera de la carpeta autorizada.' });
+    }
+
+    const mimeEfectivo =
+      meta.data?.mimeType === 'application/vnd.google-apps.shortcut'
+        ? meta.data?.shortcutDetails?.targetMimeType
+        : meta.data?.mimeType;
+
+    if (mimeEfectivo !== 'application/pdf') {
+      return res.status(415).json({ status: 'error', mensaje: 'Solo se permite transmitir archivos PDF.' });
     }
 
     const streamResp = await conTimeout(
@@ -1815,11 +1921,3 @@ if (require.main === module) {
 }
 
 module.exports = app;
-
-
-
-
-
-
-
-
