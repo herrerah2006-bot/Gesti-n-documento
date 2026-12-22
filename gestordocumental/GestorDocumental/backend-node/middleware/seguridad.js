@@ -162,14 +162,19 @@ function invalidarCacheSesionUsuario(usuario) {
 
 async function obtenerSesionDesdeBase(req) {
   const cookies = parsearCookies(req);
-  const payload = verificarTokenSesion(cookies[NOMBRE_COOKIE_SESION]);
+  const tokenCrudo = cookies[NOMBRE_COOKIE_SESION];
+  if (!tokenCrudo) return null;
+
+  const payload = verificarTokenSesion(tokenCrudo);
   if (!payload || !payload.usuario) return null;
+  if (payload.exp && Date.now() > Number(payload.exp)) return null;
 
   const claveUsuario = String(payload.usuario).trim();
   const cached = CACHE_SESIONES.get(claveUsuario);
   if (
     TTL_CACHE_SESION_EFECTIVO_MS > 0 &&
     cached &&
+    cached.token === tokenCrudo &&
     Date.now() - cached.ts <= TTL_CACHE_SESION_EFECTIVO_MS
   ) {
     return cached.sesion;
@@ -205,7 +210,7 @@ async function obtenerSesionDesdeBase(req) {
   };
 
   if (TTL_CACHE_SESION_EFECTIVO_MS > 0) {
-    CACHE_SESIONES.set(claveUsuario, { ts: Date.now(), sesion });
+    CACHE_SESIONES.set(claveUsuario, { ts: Date.now(), token: tokenCrudo, sesion });
   }
   return sesion;
 }
@@ -214,6 +219,7 @@ async function exigirSesionEnBase(req, res, next) {
   try {
     const sesion = await obtenerSesionDesdeBase(req);
     if (!sesion || Number(sesion.activo) !== 1) {
+      limpiarCookieSesion(req, res);
       return res.status(401).json({
         autenticado: false,
         status: 'error',
