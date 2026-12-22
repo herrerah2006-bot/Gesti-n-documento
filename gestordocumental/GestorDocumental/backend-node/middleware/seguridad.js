@@ -18,6 +18,7 @@ const ESTADO_INDEX_POR_USUARIO = new Map();
 const INTENTOS_LOGIN = new Map();
 const INTENTOS_REGISTRO = new Map();
 const INTENTOS_ACTIVACION = new Map();
+const TTL_CACHE_SESION_EFECTIVO_MS = Math.min(Math.max(Number(TTL_CACHE_SESION_MS) || 0, 0), 2000);
 
 function limpiarSolicitudesVencidas() {
   const ahora = Date.now();
@@ -26,7 +27,7 @@ function limpiarSolicitudesVencidas() {
     if (ahora > expiraEn) SOLICITUDES_PENDIENTES.delete(clave);
   }
   for (const [clave, entry] of CACHE_SESIONES.entries()) {
-    if (ahora - entry.ts > TTL_CACHE_SESION_MS) CACHE_SESIONES.delete(clave);
+    if (ahora - entry.ts > TTL_CACHE_SESION_EFECTIVO_MS) CACHE_SESIONES.delete(clave);
   }
   for (const [clave, entry] of INTENTOS_LOGIN.entries()) {
     if (ahora > entry.bloqueadoHasta && ahora - entry.ultimoIntento > 15 * 60 * 1000) {
@@ -166,7 +167,13 @@ async function obtenerSesionDesdeBase(req) {
 
   const claveUsuario = String(payload.usuario).trim();
   const cached = CACHE_SESIONES.get(claveUsuario);
-  if (cached && Date.now() - cached.ts <= TTL_CACHE_SESION_MS) return cached.sesion;
+  if (
+    TTL_CACHE_SESION_EFECTIVO_MS > 0 &&
+    cached &&
+    Date.now() - cached.ts <= TTL_CACHE_SESION_EFECTIVO_MS
+  ) {
+    return cached.sesion;
+  }
 
   const [rows] = await conTimeout(
     pool.query(
@@ -184,7 +191,8 @@ async function obtenerSesionDesdeBase(req) {
 
   const fila = rows[0];
   const rolLimpio = String(fila.rol || '').trim().toLowerCase();
-  if (Number(fila.activo) !== 1 || !ROLES_VALIDOS.has(rolLimpio)) {
+  const activoNum = Number(fila.activo);
+  if (activoNum !== 1 || !ROLES_VALIDOS.has(rolLimpio)) {
     CACHE_SESIONES.delete(claveUsuario);
     return null;
   }
@@ -192,18 +200,20 @@ async function obtenerSesionDesdeBase(req) {
   const sesion = {
     usuario: String(fila.usuario_cedula).trim(),
     rol: rolLimpio,
-    activo: Number(fila.activo),
+    activo: activoNum,
     debeCambiarClave: Number(fila.debe_cambiar_clave) === 1,
   };
 
-  CACHE_SESIONES.set(claveUsuario, { ts: Date.now(), sesion });
+  if (TTL_CACHE_SESION_EFECTIVO_MS > 0) {
+    CACHE_SESIONES.set(claveUsuario, { ts: Date.now(), sesion });
+  }
   return sesion;
 }
 
 async function exigirSesionEnBase(req, res, next) {
   try {
     const sesion = await obtenerSesionDesdeBase(req);
-    if (!sesion) {
+    if (!sesion || Number(sesion.activo) !== 1) {
       return res.status(401).json({
         autenticado: false,
         status: 'error',

@@ -41,19 +41,50 @@ function resolverCarpetaFrontend() {
 
 const carpetaFrontend = resolverCarpetaFrontend();
 
-// Guardia de vistas privadas en servidor antes de servir estáticos.
+function renderVistaNoPermitida(res, mensaje, statusCode = 403) {
+  return res.status(statusCode).type('html').send(`<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vista no permitida</title>
+</head>
+<body style="display:flex;min-height:100vh;margin:0;font-family:sans-serif;background:#f8fafc;">
+  <div style="margin:auto;max-width:420px;width:100%;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:24px;text-align:center;">
+    <h2 style="margin:0 0 8px;font-size:18px;color:#0f172a;">Vista no permitida</h2>
+    <p style="margin:0 0 16px;font-size:13px;color:#475569;">${mensaje}</p>
+    <a href="/login.html" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:8px 16px;border-radius:6px;font-size:13px;font-weight:600;">
+      Ir a iniciar sesión
+    </a>
+  </div>
+</body>
+</html>`);
+}
+
+// Guardia de vistas privadas en servidor antes de servir estáticos (sin bucles 302).
 app.use(async (req, res, next) => {
   const ruta = String(req.path || '').toLowerCase();
   if (!VISTAS_PRIVADAS.has(ruta)) return next();
+
   try {
     const sesion = await obtenerSesionDesdeBase(req);
-    if (!sesion) {
+    if (!sesion || Number(sesion.activo) !== 1) {
       limpiarCookieSesion(req, res);
-      return res.redirect(302, '/login.html');
+      return renderVistaNoPermitida(
+        res,
+        'No tienes una sesión activa o tu cuenta está inactiva para abrir esta vista.',
+        403
+      );
     }
+    req.sesion = sesion;
     return next();
-  } catch (_) {
-    return res.redirect(302, '/login.html');
+  } catch (err) {
+    console.error('❌ [VISTA_PRIVADA] Error verificando sesión:', err.message);
+    return renderVistaNoPermitida(
+      res,
+      'No se pudo verificar tu sesión en este momento. Intenta de nuevo sin recargar en bucle.',
+      503
+    );
   }
 });
 
