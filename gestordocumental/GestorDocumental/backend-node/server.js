@@ -25,11 +25,15 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(blindarRutasApiDirectas);
 
+const VISTAS_PRIVADAS_MAP = {
+  '/inicio.html': 'inicio.html',
+  '/reporte.html': 'reporte.html',
+  '/busqueda.html': 'busqueda.html',
+  '/control-tiempos.html': 'control-tiempos.html',
+};
+
 const RUTAS_BLOQUEADAS = new Set([
-  '/inicio.html',
-  '/reporte.html',
-  '/busqueda.html',
-  '/control-tiempos.html',
+  ...Object.keys(VISTAS_PRIVADAS_MAP),
   ...(VISTAS_PRIVADAS ? Array.from(VISTAS_PRIVADAS).map((r) => String(r).toLowerCase()) : []),
 ]);
 
@@ -49,16 +53,20 @@ function resolverCarpetaFrontend() {
 
 const carpetaFrontend = resolverCarpetaFrontend();
 
-function bloquearVista(res, mensaje, codigo = 403) {
-  return res.status(codigo).type('html').send(`<!doctype html>
+function responderVistaNoPermitida(res, mensaje, codigo = 403) {
+  return res
+    .status(codigo)
+    .set('Cache-Control', 'no-store, no-cache, must-revalidate')
+    .type('html')
+    .send(`<!doctype html>
 <html lang="es">
 <head><meta charset="utf-8"><title>Vista no permitida</title></head>
 <body style="display:flex;min-height:100vh;margin:0;font-family:sans-serif;background:#f8fafc;">
-  <div style="margin:auto;max-width:420px;width:100%;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:24px;text-align:center;">
-    <h2 style="margin:0 0 8px;font-size:18px;color:#0f172a;">Vista no permitida</h2>
+  <main style="margin:auto;max-width:420px;width:100%;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:24px;text-align:center;">
+    <h1 style="margin:0 0 8px;font-size:18px;color:#0f172a;">Vista no permitida</h1>
     <p style="margin:0 0 16px;font-size:13px;color:#475569;">${mensaje}</p>
     <a href="/login.html" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:8px 16px;border-radius:6px;font-size:13px;font-weight:600;">Ir a iniciar sesión</a>
-  </div>
+  </main>
 </body>
 </html>`);
 }
@@ -71,12 +79,32 @@ app.use(async (req, res, next) => {
     const sesion = await obtenerSesionDesdeBase(req);
     if (!sesion || Number(sesion.activo) !== 1) {
       limpiarCookieSesion(req, res);
-      return bloquearVista(res, 'No tienes una sesión activa o tu cuenta está inactiva.', 403);
+      return responderVistaNoPermitida(
+        res,
+        'No tienes una sesión activa o tu cuenta está inactiva.',
+        403
+      );
     }
+
     req.sesion = sesion;
-    return next();
-  } catch (_) {
-    return bloquearVista(res, 'No se pudo validar la sesión.', 503);
+    const archivo = VISTAS_PRIVADAS_MAP[ruta];
+    if (!archivo) return next();
+
+    if (!carpetaFrontend) {
+      return responderVistaNoPermitida(res, 'No se encontró la carpeta de vistas.', 404);
+    }
+
+    const rutaArchivo = path.join(carpetaFrontend, archivo);
+    if (!fs.existsSync(rutaArchivo)) {
+      return responderVistaNoPermitida(res, 'Vista no disponible.', 404);
+    }
+
+    return res
+      .set('Cache-Control', 'no-store, no-cache, must-revalidate')
+      .sendFile(rutaArchivo);
+  } catch (err) {
+    console.error('❌ [GUARDIA VISTAS]:', err);
+    return responderVistaNoPermitida(res, 'No se pudo validar la sesión.', 503);
   }
 });
 
