@@ -56,7 +56,8 @@ const carpetaFrontend = resolverCarpetaFrontend();
 function responderVistaNoPermitida(res, mensaje, codigo = 403) {
   return res
     .status(codigo)
-    .set('Cache-Control', 'no-store, no-cache, must-revalidate')
+    .set('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+    .set('Pragma', 'no-cache')
     .type('html')
     .send(`<!doctype html>
 <html lang="es">
@@ -100,7 +101,8 @@ app.use(async (req, res, next) => {
     }
 
     return res
-      .set('Cache-Control', 'no-store, no-cache, must-revalidate')
+      .set('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+      .set('Pragma', 'no-cache')
       .sendFile(rutaArchivo);
   } catch (err) {
     console.error('❌ [GUARDIA VISTAS]:', err);

@@ -170,6 +170,19 @@ function crearAuthRouter() {
     }
   });
 
+  // Bloqueo estático por petición en rutas de vistas (sin polling ni refresco automático)
+  const vistasProtegidas = [
+    '/inicio.html',
+    '/reporte.html',
+    '/busqueda.html',
+    '/control-tiempos.html',
+  ];
+
+  router.get(vistasProtegidas, exigirSesionEnBase, (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    return next();
+  });
+
   return router;
 }
 

@@ -20,6 +20,13 @@ const INTENTOS_REGISTRO = new Map();
 const INTENTOS_ACTIVACION = new Map();
 const TTL_CACHE_SESION_EFECTIVO_MS = Math.min(Math.max(Number(TTL_CACHE_SESION_MS) || 0, 0), 2000);
 
+const VISTAS_PROTEGIDAS = new Set([
+  '/inicio.html',
+  '/reporte.html',
+  '/busqueda.html',
+  '/control-tiempos.html',
+]);
+
 function limpiarSolicitudesVencidas() {
   const ahora = Date.now();
   for (const [clave, valor] of SOLICITUDES_PENDIENTES.entries()) {
@@ -81,25 +88,34 @@ function cabecerasSeguridad(req, res, next) {
   return next();
 }
 
-function blindarRutasApiDirectas(req, res, next) {
-  const ruta = String(req.path || '').toLowerCase();
-  const metodo = String(req.method || '').toUpperCase();
+function esNavegacionDocumento(req) {
   const destino = String(req.get('sec-fetch-dest') || '').toLowerCase();
   const modo = String(req.get('sec-fetch-mode') || '').toLowerCase();
   const sitio = String(req.get('sec-fetch-site') || '').toLowerCase();
   const accept = String(req.get('accept') || '').toLowerCase();
 
+  return (
+    destino === 'document' ||
+    modo === 'navigate' ||
+    (sitio === 'none' && accept.includes('text/html'))
+  );
+}
+
+function blindarRutasApiDirectas(req, res, next) {
+  const ruta = String(req.path || '').toLowerCase();
+  const metodo = String(req.method || '').toUpperCase();
+
   if (ruta.startsWith('/js/') || ruta.endsWith('.js')) {
     return res.status(403).type('html').send('<h1>Error: Vista no permitida</h1>');
   }
 
-  if (ruta.startsWith('/api/') && metodo === 'GET' && ruta !== '/api/health') {
-    const pareceNavegacionDirecta =
-      destino === 'document' ||
-      modo === 'navigate' ||
-      (sitio === 'none' && accept.includes('text/html'));
+  if (VISTAS_PROTEGIDAS.has(ruta) && metodo === 'GET' && esNavegacionDocumento(req)) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
 
-    if (pareceNavegacionDirecta) {
+  if (ruta.startsWith('/api/') && metodo === 'GET' && ruta !== '/api/health') {
+    if (esNavegacionDocumento(req)) {
       return res.status(403).type('html').send('<h1>Error: Vista no permitida</h1>');
     }
   }
@@ -220,6 +236,14 @@ async function exigirSesionEnBase(req, res, next) {
     const sesion = await obtenerSesionDesdeBase(req);
     if (!sesion || Number(sesion.activo) !== 1) {
       limpiarCookieSesion(req, res);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('Pragma', 'no-cache');
+
+      const ruta = String(req.path || '').toLowerCase();
+      if (VISTAS_PROTEGIDAS.has(ruta) || esNavegacionDocumento(req)) {
+        return res.status(403).type('html').send('<h1>Error: Vista no permitida</h1>');
+      }
+
       return res.status(401).json({
         autenticado: false,
         status: 'error',
