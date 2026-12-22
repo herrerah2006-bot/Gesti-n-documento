@@ -3,6 +3,15 @@
     const INTERVALO_24H_MS = 24 * 60 * 60 * 1000;
     let ultimaLimpiezaMs = Date.now();
 
+    function escaparHtml(valor) {
+        return String(valor ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
     function purgarHistorialCada24Horas() {
         const ahora = Date.now();
         for (const [clave, item] of historialBorradoStore.entries()) {
@@ -54,7 +63,8 @@
                 const texto = typeof item.datos === "string"
                     ? item.datos
                     : JSON.stringify(item.datos);
-                return `<div><span>${new Date(item.fecha).toLocaleString()}</span> — <code>${texto}</code></div>`;
+                const fechaTexto = escaparHtml(new Date(item.fecha).toLocaleString());
+                return `<div><span>${fechaTexto}</span> — <code>${escaparHtml(texto)}</code></div>`;
             })
             .join("");
     }

@@ -42,9 +42,10 @@ window.LimpiezaBasuraSegura = (() => {
         const activos = obtenerConjuntoPdfsActivos(registrosActivos);
         const ahora = Date.now();
         let borrados = 0;
+        let db = null;
 
         try {
-            const db = await abrirDbPdfs();
+            db = await abrirDbPdfs();
             if (!db) return { borrados: 0, omitidoPorSeguridad: true };
 
             const candidatos = await new Promise((resolve) => {
@@ -92,6 +93,8 @@ window.LimpiezaBasuraSegura = (() => {
             }
         } catch (err) {
             console.warn("Limpieza de PDFs omitida:", err);
+        } finally {
+            try { db?.close(); } catch (_) {}
         }
 
         return { borrados, omitidoPorSeguridad: false };

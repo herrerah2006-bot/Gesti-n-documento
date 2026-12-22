@@ -4,7 +4,6 @@
     let ultimoUsuarioRenderPanel = null;
     let ultimoRolRenderPanel = null;
 
-    const URL_BACKEND_POR_DEFECTO = "https://gesti-n-documento.onrender.com";
     const CACHE_TTL_MS = 45000;
     const FETCH_TIMEOUT_MS = 10000;
 
@@ -24,11 +23,7 @@
             return "http://localhost:3000";
         }
 
-        if (URL_BACKEND_POR_DEFECTO && URL_BACKEND_POR_DEFECTO.trim()) {
-            return URL_BACKEND_POR_DEFECTO.trim().replace(/\/+$/, "");
-        }
-
-        return window.location.origin;
+        return "";
     }
 
     if (typeof window.obtenerUrlBaseBackend !== "function") {
@@ -128,10 +123,6 @@
         }
 
         const baseUrl = obtenerUrlBackendLocal();
-        if (!baseUrl) {
-            console.error("❌ Sin URL de backend para cargar usuarios desde MySQL.");
-            return [];
-        }
 
         try {
             const resp = await fetchConTimeout(`${baseUrl}/api/usuarios`, { method: "GET" });
@@ -159,10 +150,6 @@
 
     async function enviarUsuarioMysql(metodo, payload, id = null) {
         const baseUrl = obtenerUrlBackendLocal();
-        if (!baseUrl) {
-            return { ok: false, motivo: "No hay URL de backend configurada." };
-        }
-
         const rutaBase = `${baseUrl}/api/usuarios`;
         const url = id !== null && id !== undefined && id !== "" ? `${rutaBase}/${id}` : rutaBase;
 

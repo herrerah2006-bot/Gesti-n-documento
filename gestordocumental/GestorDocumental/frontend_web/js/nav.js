@@ -1,89 +1,119 @@
 (function () {
-    const memoriaSaliente = new Map();
+    const memoriaLocal = new Map();
+    const ROLES_PERMITIDOS = new Set(["administrador", "usuario", "lector"]);
+    const URL_BACKEND_NAV = "https://gesti-n-documento.onrender.com";
 
-    function extraerObjetoSesion(candidato) {
-        if (!candidato || typeof candidato !== "object") return null;
-        if (candidato.user || candidato.usuario || candidato.nombre || candidato.rol || candidato.role) {
-            return candidato;
-        }
-        if (candidato.sesion && typeof candidato.sesion === "object") {
-            return extraerObjetoSesion(candidato.sesion);
-        }
-        if (candidato.usuarioActual && typeof candidato.usuarioActual === "object") {
-            return extraerObjetoSesion(candidato.usuarioActual);
-        }
-        if (candidato.data && typeof candidato.data === "object") {
-            return extraerObjetoSesion(candidato.data);
-        }
-        return null;
+    function leerDato(clave) {
+        return memoriaLocal.has(clave) ? memoriaLocal.get(clave) : null;
+    }
+
+    function guardarDato(clave, valor) {
+        memoriaLocal.set(clave, valor);
+    }
+
+    function borrarDato(clave) {
+        memoriaLocal.delete(clave);
+    }
+
+    function extraerNombreSesion(sesion) {
+        if (!sesion || typeof sesion !== "object") return "";
+        return String(sesion.usuario || sesion.user || sesion.nombre || "").trim();
+    }
+
+    function extraerRolSesion(sesion) {
+        if (!sesion || typeof sesion !== "object") return null;
+        const rol = String(sesion.rol || sesion.role || "").trim().toLowerCase();
+        return ROLES_PERMITIDOS.has(rol) ? rol : null;
+    }
+
+    function redirigirALogin(url = "login.html") {
+        if (typeof window === "undefined") return;
+        const actual = (window.location.pathname.split("/").pop() || "").toLowerCase();
+        if (actual === "login.html") return;
+        window.location.replace(url);
     }
 
     function obtenerSesion() {
-        const seg = window.SeguridadCentral;
-        if (seg) {
-            const metodos = [
-                "obtenerSesion",
-                "getSesion",
-                "obtenerUsuario",
-                "getUsuario",
-                "usuarioActual",
-                "obtenerEstado"
-            ];
-            for (const fn of metodos) {
-                if (typeof seg[fn] === "function") {
-                    try {
-                        const res = extraerObjetoSesion(seg[fn]());
-                        if (res) return res;
-                    } catch (_) {}
-                }
+        const segCentral = window.seguridadCentral;
+        if (segCentral && typeof segCentral.obtenerSesion === "function") {
+            try {
+                const s = segCentral.obtenerSesion();
+                if (s && extraerNombreSesion(s) && extraerRolSesion(s)) return s;
+            } catch (_) {
+                // Continúa con fallbacks
             }
-
-            const directa = extraerObjetoSesion(seg);
-            if (directa) return directa;
         }
-
-        return extraerObjetoSesion(window.__SESION_ACTIVA__) || extraerObjetoSesion(window.sesionActual) || null;
+        const seg = window.SeguridadCentral;
+        if (seg && typeof seg.obtenerSesion === "function") {
+            try {
+                const s = seg.obtenerSesion();
+                if (s && extraerNombreSesion(s) && extraerRolSesion(s)) return s;
+            } catch (_) {
+                // Continúa con fallbacks
+            }
+        }
+        const candidata = window.__SESION_ACTIVA__ || leerDato("sesion_activa") || null;
+        return candidata && extraerNombreSesion(candidata) && extraerRolSesion(candidata) ? candidata : null;
     }
 
     function obtenerRolActual() {
-        const sesion = obtenerSesion();
-        const rolRaw = sesion && (sesion.rol || sesion.role || sesion.tipoUsuario || sesion.perfil)
-            ? String(sesion.rol || sesion.role || sesion.tipoUsuario || sesion.perfil).trim().toLowerCase()
-            : null;
-        return ["administrador", "usuario", "lector"].includes(rolRaw) ? rolRaw : null;
-    }
-
-    function obtenerNombreUsuario(sesion) {
-        if (!sesion || typeof sesion !== "object") return "";
-        const nombre = sesion.user || sesion.usuario || sesion.nombre || sesion.username || sesion.correo || sesion.email;
-        return nombre && String(nombre).trim() ? String(nombre).trim() : "";
+        return extraerRolSesion(obtenerSesion());
     }
 
     function guardarNombreAntesDeSalir() {
-        const sesion = obtenerSesion();
-        const nombreSaliente = sesion ? obtenerNombreUsuario(sesion) : "";
+        const nombreSaliente = extraerNombreSesion(obtenerSesion());
         if (nombreSaliente) {
-            memoriaSaliente.set("ultimo_usuario_despedida", nombreSaliente);
-            memoriaSaliente.set("ultimo_usuario_registrado", nombreSaliente);
+            guardarDato("ultimo_usuario_despedida", nombreSaliente);
+            guardarDato("ultimo_usuario_registrado", nombreSaliente);
         }
     }
 
     function limpiarEstadoSesionAlSalir() {
-        memoriaSaliente.delete("ultimo_usuario_indexamiento");
-        memoriaSaliente.delete("ultimo_usuario_tiempos");
+        borrarDato("ultimo_usuario_indexamiento");
+        borrarDato("ultimo_usuario_tiempos");
+        borrarDato("sesion_activa");
         window.__SESION_ACTIVA__ = null;
-        window.sesionActual = null;
 
-        const seg = window.SeguridadCentral;
-        if (seg) {
-            if (typeof seg.cerrarSesion === "function") {
-                try { seg.cerrarSesion(); } catch (_) {}
-            } else {
-                seg.sesion = null;
-                seg.usuarioActual = null;
-                if (typeof seg.token !== "undefined") seg.token = null;
+        const segCentral = window.seguridadCentral;
+        if (segCentral && typeof segCentral.cerrarSesion === "function") {
+            try { segCentral.cerrarSesion("logout_nav"); } catch (_) {}
+        }
+    }
+
+    async function cerrarSesionEnServidor() {
+        const endpoints = [
+            `${URL_BACKEND_NAV}/api/auth/logout`,
+            `${URL_BACKEND_NAV}/api/usuarios/logout`,
+        ];
+        for (const url of endpoints) {
+            try {
+                const resp = await fetch(url, {
+                    method: "POST",
+                    credentials: "include",
+                    cache: "no-store",
+                });
+                if (resp.ok || resp.status === 204) return;
+            } catch (_) {
+                // Intenta el siguiente alias si aplica
             }
         }
+    }
+
+    async function refrescarSesionCentral() {
+        const segCentral = window.seguridadCentral;
+        if (segCentral) {
+            const s = typeof segCentral.esperarSesion === "function"
+                ? await segCentral.esperarSesion()
+                : (typeof segCentral.cargarSesion === "function"
+                    ? await segCentral.cargarSesion()
+                    : segCentral.obtenerSesion?.());
+            if (s && extraerNombreSesion(s) && extraerRolSesion(s)) {
+                window.__SESION_ACTIVA__ = s;
+                guardarDato("sesion_activa", s);
+                return s;
+            }
+        }
+        return null;
     }
 
     window.GestorPermisos = {
@@ -95,35 +125,49 @@
         puedeEditar: () => obtenerRolActual() === "administrador",
         puedeBorrar: () => obtenerRolActual() === "administrador",
         puedeOperar: () => ["administrador", "usuario"].includes(obtenerRolActual()),
+        refrescarSesion: refrescarSesionCentral,
         registrarBorrado: (tipo, detalle, datos) => {
-            const sesion = obtenerSesion() || {};
-            const rolActual = obtenerRolActual() || "";
-            if (typeof window.guardarEnHistorialBorrado === "function") {
-                window.guardarEnHistorialBorrado({
-                    tipo,
-                    detalle,
-                    usuario: obtenerNombreUsuario(sesion),
-                    rol: rolActual,
-                    datos
-                });
-                return;
-            }
+            const sesion = obtenerSesion();
+            const rolActor = extraerRolSesion(sesion);
+            const usuarioActor = extraerNombreSesion(sesion);
+            if (!rolActor || !usuarioActor) return;
             if (typeof window.HistorialBorradosManager === "function") {
                 const mgr = new window.HistorialBorradosManager("control_tiempos");
                 mgr.agregar({
                     tipo,
                     detalle,
-                    usuario: obtenerNombreUsuario(sesion),
-                    rol: rolActual,
+                    usuario: usuarioActor,
+                    rol: rolActor,
                     datos
                 });
+                return;
             }
+            const historial = leerDato("historial_borrados") || [];
+            historial.unshift({
+                id: Date.now(),
+                tipo,
+                detalle,
+                usuario: usuarioActor,
+                rol: rolActor,
+                fecha: new Date().toLocaleString(),
+                creadoEn: Date.now(),
+                datos
+            });
+            if (historial.length > 50) historial.length = 50;
+            guardarDato("historial_borrados", historial);
         }
     };
 
     function cargarMenu() {
-        const rol = obtenerRolActual() || "";
+        const sesion = obtenerSesion();
+        const rol = extraerRolSesion(sesion);
+        const nombreUsuario = extraerNombreSesion(sesion);
         const path = window.location.pathname.toLowerCase();
+
+        if (!rol || !nombreUsuario) {
+            redirigirALogin();
+            return;
+        }
 
         const isBusqueda = path.includes("busqueda.html");
         const isIndex = path.includes("inicio.html") || path.includes("index.html") || path.endsWith("/") || path.endsWith("gestordocumental/");
@@ -138,21 +182,10 @@
         const navContainer = document.getElementById("nav-container");
         if (!navContainer) return;
 
-        const sesion = obtenerSesion();
-        const nombreUsuario = obtenerNombreUsuario(sesion);
-
         const badgeColor =
             rol === "administrador"
                 ? "bg-amber-100 text-amber-800 border-amber-300"
-                : rol === "usuario"
-                ? "bg-blue-100 text-blue-800 border-blue-300"
-                : rol === "lector"
-                ? "bg-slate-200 text-slate-700 border-slate-300"
-                : "";
-
-        const badgeRolHtml = rol
-            ? `<span class="inline-block mt-0.5 px-1.5 py-0.5 text-[9px] font-bold rounded border ${badgeColor}">${rol}</span>`
-            : "";
+                : "bg-blue-100 text-blue-800 border-blue-300";
 
         const enlaceIndexamiento = rol === "lector" ? "" : `
                 <a href="inicio.html" id="menuIndexamiento" class="block px-2 py-1.5 rounded transition-colors ${isIndex ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Indexamiento</a>`;
@@ -166,7 +199,7 @@
 
                 <div class="px-1.5 py-1 rounded bg-white border border-gray-200 mb-1">
                     <div id="navUsuarioNombre" class="font-semibold text-slate-800 truncate"></div>
-                    ${badgeRolHtml}
+                    <span class="inline-block mt-0.5 px-1.5 py-0.5 text-[9px] font-bold rounded border ${badgeColor}">${rol}</span>
                 </div>
                 
                 <a href="busqueda.html" id="menuBusqueda" class="block px-2 py-1.5 rounded transition-colors ${isBusqueda ? 'text-blue-700 font-bold bg-blue-50' : 'text-gray-700 hover:bg-slate-200'}">Búsqueda</a>
@@ -183,23 +216,37 @@
 
         const btnSalir = document.getElementById("menuSalir");
         if (btnSalir) {
-            btnSalir.addEventListener("click", () => {
+            btnSalir.addEventListener("click", async () => {
                 if (confirm("¿Estás seguro de que deseas salir del sistema?")) {
                     guardarNombreAntesDeSalir();
+                    await cerrarSesionEnServidor();
                     limpiarEstadoSesionAlSalir();
-                    window.location.href = "login.html?salir=1";
+                    window.location.replace("login.html?salir=1");
                 }
             });
         }
     }
 
-    window.refrescarMenuNavegacion = cargarMenu;
+    async function iniciarNav() {
+        const sesionLocal = obtenerSesion();
+        if (sesionLocal) {
+            cargarMenu();
+        }
+        const sesionCentral = await refrescarSesionCentral();
+        if (sesionCentral) {
+            cargarMenu();
+        } else {
+            limpiarEstadoSesionAlSalir();
+            redirigirALogin();
+        }
+    }
+
+    window.addEventListener("sesion:actualizada", cargarMenu);
     window.addEventListener("seguridad:sesion-actualizada", cargarMenu);
-    window.addEventListener("seguridad:listo", cargarMenu);
 
     if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", cargarMenu);
+        document.addEventListener("DOMContentLoaded", iniciarNav);
     } else {
-        cargarMenu();
+        iniciarNav();
     }
 })();

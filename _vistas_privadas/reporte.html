@@ -1,10 +1,19 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-auth-checking="1">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, private">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
     <title>Centro de Gestión Documental - Reporte Diario</title>
+
+    <style>
+        html[data-auth-checking="1"] body {
+            display: none !important;
+        }
+    </style>
 
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="icon" type="image/png"
@@ -23,11 +32,11 @@
             <span class="font-bold text-white border-b-2 border-indigo-400 pb-0.5 cursor-pointer">Contratos</span>
         </div>
         <div class="flex items-center space-x-3">
-            <span id="headerUsuarioTexto" class="text-gray-300 text-[11px]">Usuario</span>
+            <span id="headerUsuarioTexto" class="text-gray-300 text-[11px]">Verificando...</span>
             <span id="headerRolBadge"
-                class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-gray-200">rol</span>
+                class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-gray-200">...</span>
             <div id="headerInicialAvatar"
-                class="w-6 h-6 bg-indigo-600 rounded-full flex items-center justify-center font-bold text-xs">U</div>
+                class="w-6 h-6 bg-indigo-600 rounded-full flex items-center justify-center font-bold text-xs">•</div>
         </div>
     </header>
 
@@ -120,7 +129,6 @@
                             <th>Área Empresa</th>
                             <th>Carpeta</th>
                             <th>Archivo</th>
-
                             <th id="thAccionesReporte" class="text-center">Acciones</th>
                         </tr>
                     </thead>
@@ -229,26 +237,6 @@
         </div>
     </div>
 
-    <script>
-        document.addEventListener("DOMContentLoaded", () => {
-            const seg = window.SeguridadCentral;
-            const sesion =
-                (seg && typeof seg.obtenerSesion === "function" && seg.obtenerSesion()) ||
-                (seg && (seg.sesion || seg.usuarioActual)) ||
-                window.__SESION_ACTIVA__ ||
-                null;
-
-            const nombreMostrar = (sesion && (sesion.user || sesion.usuario || sesion.nombre)) || "Usuario";
-            const rol = (sesion && (sesion.rol || sesion.role)) || "lector";
-            const elUsuario = document.getElementById("headerUsuarioTexto");
-            const elRol = document.getElementById("headerRolBadge");
-            const elAvatar = document.getElementById("headerInicialAvatar");
-
-            if (elUsuario) elUsuario.textContent = nombreMostrar;
-            if (elRol) elRol.textContent = rol;
-            if (elAvatar) elAvatar.textContent = String(nombreMostrar).charAt(0).toUpperCase() || "U";
-        });
-    </script>
     <script src="js/seguridad-central.js"></script>
     <script src="js/nav.js"></script>
     <script src="js/reportes-exportacion.js"></script>
@@ -258,10 +246,88 @@
     <script src="js/limpieza.segura.js"></script>
     <script src="js/reportes-tablas.js"></script>
     <script src="js/historial-borrados.js"></script>
-    <script src="js/vigilante-sistema.js"></script>
 
     <script>
         (() => {
+            const ROLES_PERMITIDOS = new Set(["administrador", "usuario", "lector"]);
+
+            function normalizarRol(rol) {
+                const limpio = String(rol || "").trim().toLowerCase();
+                return ROLES_PERMITIDOS.has(limpio) ? limpio : "";
+            }
+
+            function formatearRol(rol) {
+                const limpio = normalizarRol(rol);
+                if (limpio === "administrador") return "Administrador";
+                if (limpio === "usuario") return "Usuario";
+                if (limpio === "lector") return "Lector";
+                return "";
+            }
+
+            function salirALogin() {
+                const seg = window.seguridadCentral || window.SeguridadCentral;
+                if (seg && typeof seg.cerrarSesion === "function") {
+                    try { seg.cerrarSesion("sesion_no_valida_reporte"); } catch (_) {}
+                }
+                window.__SESION_ACTIVA__ = null;
+                if (seg && typeof seg.redirigirALogin === "function") {
+                    seg.redirigirALogin("login.html");
+                } else {
+                    window.location.replace("login.html");
+                }
+            }
+
+            function pintarHeaderSesion(sesion) {
+                const nombre = String((sesion && (sesion.usuario || sesion.user || sesion.nombre)) || "").trim();
+                const rol = normalizarRol(sesion && (sesion.rol || sesion.role));
+                const elUsuario = document.getElementById("headerUsuarioTexto");
+                const elRol = document.getElementById("headerRolBadge");
+                const elAvatar = document.getElementById("headerInicialAvatar");
+
+                if (!nombre || !rol) {
+                    salirALogin();
+                    return;
+                }
+                if (elUsuario) elUsuario.textContent = nombre;
+                if (elRol) elRol.textContent = formatearRol(rol);
+                if (elAvatar) elAvatar.textContent = nombre.charAt(0).toUpperCase() || "U";
+            }
+
+            async function sincronizarSesionReporte() {
+                try {
+                    const seg = window.seguridadCentral || window.SeguridadCentral;
+                    if (!seg) {
+                        salirALogin();
+                        return;
+                    }
+
+                    if (typeof seg.exigirSesionORedirigir === "function") {
+                        const ok = await seg.exigirSesionORedirigir("login.html");
+                        if (!ok) return;
+                    }
+
+                    const data = typeof seg.esperarSesion === "function"
+                        ? await seg.esperarSesion()
+                        : (typeof seg.cargarSesion === "function"
+                            ? await seg.cargarSesion()
+                            : seg.obtenerSesion?.());
+
+                    const rol = normalizarRol(data && (data.rol || data.role));
+                    const usuario = String((data && (data.usuario || data.user || data.nombre)) || "").trim();
+                    if (!data || !usuario || !rol || data.autenticado === false) {
+                        salirALogin();
+                        return;
+                    }
+
+                    const sesionNormalizada = { ...data, usuario, rol, autenticado: true };
+                    window.__SESION_ACTIVA__ = sesionNormalizada;
+                    document.documentElement.removeAttribute("data-auth-checking");
+                    pintarHeaderSesion(sesionNormalizada);
+                } catch (_) {
+                    salirALogin();
+                }
+            }
+
             function abrirModalHistorialReporte() {
                 if (typeof window.renderizarHistorialBorrado === "function") {
                     window.renderizarHistorialBorrado("listaHistorialReporte");
@@ -280,14 +346,7 @@
             }
 
             document.addEventListener("DOMContentLoaded", () => {
-                if (typeof window.renderizarHistorialBorrado === "function") {
-                    window.renderizarHistorialBorrado("listaHistorialReporte");
-                }
-                setInterval(() => {
-                    if (typeof window.renderizarHistorialBorrado === "function") {
-                        window.renderizarHistorialBorrado("listaHistorialReporte");
-                    }
-                }, 60 * 60 * 1000);
+                sincronizarSesionReporte();
 
                 const btnAbrir = document.getElementById("btnHistorialReporte");
                 const btnCerrar = document.getElementById("btnCerrarHistorialReporte");
@@ -303,9 +362,7 @@
             });
 
             window.addEventListener("pageshow", () => {
-                if (typeof window.renderizarHistorialBorrado === "function") {
-                    window.renderizarHistorialBorrado("listaHistorialReporte");
-                }
+                sincronizarSesionReporte();
             });
         })();
     </script>

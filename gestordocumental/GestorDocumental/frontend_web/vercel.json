@@ -5,6 +5,25 @@
     {
       "source": "/api/:path*",
       "destination": "https://gesti-n-documento.onrender.com/api/:path*"
+    },
+    {
+      "source": "/inicio.html",
+      "destination": "https://gesti-n-documento.onrender.com/auth/guard?page=inicio"
+    },
+    {
+      "source": "/reporte.html",
+      "destination": "https://gesti-n-documento.onrender.com/auth/guard?page=reporte"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=()" }
+      ]
     }
   ]
 }

@@ -8,7 +8,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (!tbody) return;
 
-    const URL_BACKEND = "https://gesti-n-documento.onrender.com";
     const RUTA_CONTRATOS = "/api/clientes";
     const CACHE_TTL_MS = 60000;
     const MAX_FILAS = 50;
@@ -17,6 +16,25 @@ document.addEventListener("DOMContentLoaded", () => {
     let registrosMemoria = [];
     let cargandoRed = false;
     let timerFiltro = null;
+
+    function obtenerUrlBackendLocal() {
+        try {
+            if (typeof window.obtenerUrlBaseBackend === "function" && window.obtenerUrlBaseBackend !== obtenerUrlBackendLocal) {
+                const u = window.obtenerUrlBaseBackend();
+                if (u && String(u).trim()) return String(u).trim().replace(/\/+$/, "");
+            }
+        } catch (_) {}
+
+        if (typeof window.URL_BACKEND === "string" && window.URL_BACKEND.trim()) {
+            return window.URL_BACKEND.trim().replace(/\/+$/, "");
+        }
+
+        if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+            return "http://localhost:3000";
+        }
+
+        return "";
+    }
 
     function obtenerInstanciaSeguridad() {
         return window.SeguridadCentral || window.seguridadCentral || null;
@@ -124,7 +142,7 @@ document.addEventListener("DOMContentLoaded", () => {
         cargandoRed = true;
 
         try {
-            const base = URL_BACKEND.replace(/\/+$/, "");
+            const base = obtenerUrlBackendLocal();
             const resp = await fetch(`${base}${RUTA_CONTRATOS}`, {
                 method: "GET",
                 credentials: "include",

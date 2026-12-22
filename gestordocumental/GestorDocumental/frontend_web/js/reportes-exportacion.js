@@ -1,4 +1,13 @@
 window.ReportesExportacion = (() => {
+    function escaparHtmlExport(valor) {
+        return String(valor ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
     function parsearFechaIsoLocal(fechaIsoStr) {
         const partes = String(fechaIsoStr || "").trim().split("-");
         if (partes.length !== 3) return null;
@@ -131,8 +140,9 @@ window.ReportesExportacion = (() => {
 
     async function obtenerPdfBufferDesdeIndexedDb(nombrePdf) {
         if (!window.indexedDB || !nombrePdf) return null;
+        let db = null;
         try {
-            const db = await new Promise((resolve, reject) => {
+            db = await new Promise((resolve, reject) => {
                 const req = indexedDB.open("CuartosIndexamientoDB", 1);
                 req.onsuccess = () => resolve(req.result);
                 req.onerror = () => reject(req.error);
@@ -146,6 +156,8 @@ window.ReportesExportacion = (() => {
             });
         } catch (_) {
             return null;
+        } finally {
+            try { db?.close(); } catch (_) {}
         }
     }
 
@@ -180,14 +192,14 @@ window.ReportesExportacion = (() => {
 
         return `
             <tr>
-                <td style="text-align: center;">${r.fechaProceso ?? r.fecha_proceso ?? ""}</td>
-                <td style="text-align: center;">${r.fechaContrato ?? r.fecha_contrato ?? ""}</td>
-                <td style="text-align: center;">${r.nroDistribuidor ?? r.distribuidor_id ?? r.distribuidor ?? ""}</td>
-                <td style="text-align: center;">${f}</td>
-                <td>${c}</td>
-                <td>${r.observaciones ?? r.obsHojas ?? ""}</td>
-                <td>${carpeta}</td>
-                <td>${arch}</td>
+                <td style="text-align: center;">${escaparHtmlExport(r.fechaProceso ?? r.fecha_proceso ?? "")}</td>
+                <td style="text-align: center;">${escaparHtmlExport(r.fechaContrato ?? r.fecha_contrato ?? "")}</td>
+                <td style="text-align: center;">${escaparHtmlExport(r.nroDistribuidor ?? r.distribuidor_id ?? r.distribuidor ?? "")}</td>
+                <td style="text-align: center;">${escaparHtmlExport(f)}</td>
+                <td>${escaparHtmlExport(c)}</td>
+                <td>${escaparHtmlExport(r.observaciones ?? r.obsHojas ?? "")}</td>
+                <td>${escaparHtmlExport(carpeta)}</td>
+                <td>${escaparHtmlExport(arch)}</td>
             </tr>
         `;
     }
@@ -293,12 +305,29 @@ window.ReportesExportacion = (() => {
             return { agregado: false, duplicado: true };
         }
 
-        const tempDiv = document.createElement("div");
-        tempDiv.innerHTML = `<table><tbody>${construirFilaHtmlExcel(registro)}</tbody></table>`;
-        const nuevaTr = tempDiv.querySelector("tbody tr");
-        if (nuevaTr) {
-            tbody.appendChild(nuevaTr);
-        }
+        const f = registro.nroContrato ?? registro.no_folio ?? registro.folio ?? "";
+        const c = registro.nombreCliente ?? registro.cliente_id ?? registro.cliente ?? "";
+        const carpeta = registro.carpeta || registro.nombreEmpresa || "";
+        const arch = registro.archivo || (f ? `${f}_${c}.pdf` : c);
+        const valoresCelda = [
+            { val: registro.fechaProceso ?? registro.fecha_proceso ?? "", centrar: true },
+            { val: registro.fechaContrato ?? registro.fecha_contrato ?? "", centrar: true },
+            { val: registro.nroDistribuidor ?? registro.distribuidor_id ?? registro.distribuidor ?? "", centrar: true },
+            { val: f, centrar: true },
+            { val: c, centrar: false },
+            { val: registro.observaciones ?? registro.obsHojas ?? "", centrar: false },
+            { val: carpeta, centrar: false },
+            { val: arch, centrar: false }
+        ];
+
+        const nuevaTr = doc.createElement("tr");
+        valoresCelda.forEach(({ val, centrar }) => {
+            const td = doc.createElement("td");
+            if (centrar) td.setAttribute("style", "text-align: center;");
+            td.textContent = String(val ?? "");
+            nuevaTr.appendChild(td);
+        });
+        tbody.appendChild(nuevaTr);
 
         const htmlFinal = "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
         const blobActualizado = new Blob([htmlFinal], { type: "application/vnd.ms-excel;charset=utf-8;" });

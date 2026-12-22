@@ -5,6 +5,7 @@ window.ReportesRespaldos = (() => {
     const CLAVE_EVENTOS_BORRADO = "eventos_borrado_reportes";
     const DB_NAME_PDF = "CuartosIndexamientoDB";
     const STORE_PDFS = "pdfs_por_usuario";
+    const LIMITE_HISTORIAL = 50;
 
     const { extraerIdUnicoFila } = window.ReportesApi;
     const normStr = (v) => String(v || "").trim().toLowerCase();
@@ -52,6 +53,7 @@ window.ReportesRespaldos = (() => {
         if (typeof u !== "string") return false;
         const s = u.trim();
         return (
+            s.startsWith("/") ||
             s.startsWith("data:application/pdf") ||
             s.startsWith("blob:") ||
             s.startsWith("http://") ||
@@ -159,12 +161,18 @@ window.ReportesRespaldos = (() => {
         if (objetivos.size === 0) return "";
 
         return new Promise((resolve) => {
+            let db = null;
+            const cerrarYResolver = (valor) => {
+                try { db?.close(); } catch (_) {}
+                resolve(valor);
+            };
+
             try {
                 const req = indexedDB.open(DB_NAME_PDF, 1);
-                req.onerror = () => resolve("");
+                req.onerror = () => cerrarYResolver("");
                 req.onsuccess = () => {
-                    const db = req.result;
-                    if (!db.objectStoreNames.contains(STORE_PDFS)) return resolve("");
+                    db = req.result;
+                    if (!db.objectStoreNames.contains(STORE_PDFS)) return cerrarYResolver("");
                     const tx = db.transaction(STORE_PDFS, "readonly");
                     const store = tx.objectStore(STORE_PDFS);
                     const rVal = store.getAll();
@@ -185,19 +193,19 @@ window.ReportesRespaldos = (() => {
                             );
                             if (coincide && item && item.buffer) {
                                 const blob = new Blob([item.buffer], { type: item.tipo || "application/pdf" });
-                                return resolve(URL.createObjectURL(blob));
+                                return cerrarYResolver(URL.createObjectURL(blob));
                             }
                         }
-                        resolve("");
+                        cerrarYResolver("");
                     };
 
                     rVal.onsuccess = () => { vals = rVal.result || []; resolver(); };
-                    rVal.onerror = () => resolve("");
+                    rVal.onerror = () => cerrarYResolver("");
                     rKey.onsuccess = () => { keys = rKey.result || []; resolver(); };
-                    rKey.onerror = () => resolve("");
+                    rKey.onerror = () => cerrarYResolver("");
                 };
             } catch (_) {
-                resolve("");
+                cerrarYResolver("");
             }
         });
     }
@@ -227,7 +235,7 @@ window.ReportesRespaldos = (() => {
             timestamp: ahora,
             datos
         });
-        guardarMemoriaRespaldo(CLAVE_HISTORIAL, hist);
+        guardarMemoriaRespaldo(CLAVE_HISTORIAL, hist.slice(0, LIMITE_HISTORIAL));
 
         if (typeof window.guardarEnHistorialBorrado === "function") {
             window.guardarEnHistorialBorrado({

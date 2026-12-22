@@ -1,10 +1,118 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-auth-checking="1">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Centro de Gestión Documental - Indexación</title>
+
+    <style>
+        html[data-auth-checking="1"] body {
+            display: none !important;
+        }
+    </style>
+
+    <script>
+        (() => {
+            const URL_LOGIN = "login.html";
+            const CLAVE_FRENO = "__GUARDIA_INICIO_TS__";
+
+            const obtenerUrlBaseAuth = () => {
+                if (typeof window.obtenerUrlBaseBackend === "function") {
+                    return String(window.obtenerUrlBaseBackend() || "").replace(/\/+$/, "");
+                }
+                if (window.CONFIG_API?.BACKEND_URL) {
+                    return String(window.CONFIG_API.BACKEND_URL).replace(/\/+$/, "");
+                }
+                return ["localhost", "127.0.0.1"].includes(window.location.hostname)
+                    ? "http://localhost:3000"
+                    : "https://gesti-n-documento.onrender.com";
+            };
+
+            const puedeRedirigirSinBucle = () => {
+                try {
+                    const ultimo = Number(sessionStorage.getItem(CLAVE_FRENO) || "0");
+                    const ahora = Date.now();
+                    if (ahora - ultimo < 4000) return false;
+                    sessionStorage.setItem(CLAVE_FRENO, String(ahora));
+                } catch (_) {}
+                return true;
+            };
+
+            const limpiarFrenoBucle = () => {
+                try { sessionStorage.removeItem(CLAVE_FRENO); } catch (_) {}
+            };
+
+            const redirigirLoginSeguro = () => {
+                if (window.__GUARDIA_REDIRIGIENDO__) return;
+                if (!puedeRedirigirSinBucle()) return;
+                window.__GUARDIA_REDIRIGIENDO__ = true;
+                window.location.replace(URL_LOGIN);
+            };
+
+            const esUsuarioInactivo = (s) => {
+                if (!s || typeof s !== "object") return false;
+                if (s.autenticado === false) return true;
+                const estado = String(s.estado ?? s.estatus ?? s.status ?? "").trim().toLowerCase();
+                if (estado && ["inactivo", "suspendido", "bloqueado", "baja", "eliminado", "false", "0"].includes(estado)) {
+                    return true;
+                }
+                if (s.activo === false || s.activo === 0 || s.habilitado === false) return true;
+                return false;
+            };
+
+            const esUsuarioActivoReal = (payload) => {
+                const s = payload?.sesion || payload?.usuario || payload?.data || payload;
+                if (!s || typeof s !== "object") return false;
+                if (payload?.autenticado === false || esUsuarioInactivo(s)) return false;
+
+                const rol = String(s.rol || s.role || "").trim().toLowerCase();
+                const usuario = String(s.usuario || s.usuario_cedula || s.user || s.correo || "").trim();
+                return Boolean(usuario && ["administrador", "usuario", "lector"].includes(rol));
+            };
+
+            window.__GUARDIA_SESION_PROMISE__ = (async () => {
+                try {
+                    const resp = await fetch(`${obtenerUrlBaseAuth()}/api/sesion`, {
+                        method: "GET",
+                        credentials: "include",
+                        cache: "no-store"
+                    });
+
+                    if (resp.status === 401 || resp.status === 403) {
+                        window.__GUARDIA_SESION_RESULT__ = { estado: "no_autorizado", sesion: null };
+                        redirigirLoginSeguro();
+                        return null;
+                    }
+
+                    if (!resp.ok) {
+                        window.__GUARDIA_SESION_RESULT__ = { estado: "error_temporal", sesion: null };
+                        document.documentElement.removeAttribute("data-auth-checking");
+                        return null;
+                    }
+
+                    const data = await resp.json().catch(() => null);
+                    if (!esUsuarioActivoReal(data)) {
+                        window.__GUARDIA_SESION_RESULT__ = { estado: "no_autorizado", sesion: null };
+                        redirigirLoginSeguro();
+                        return null;
+                    }
+
+                    limpiarFrenoBucle();
+                    const sesion = data?.sesion || data?.usuario || data;
+                    window.__SESION_ACTIVA__ = sesion;
+                    window.sesionActivaServidor = sesion;
+                    window.__GUARDIA_SESION_RESULT__ = { estado: "ok", sesion };
+                    document.documentElement.removeAttribute("data-auth-checking");
+                    return sesion;
+                } catch (_) {
+                    window.__GUARDIA_SESION_RESULT__ = { estado: "error_temporal", sesion: null };
+                    document.documentElement.removeAttribute("data-auth-checking");
+                    return null;
+                }
+            })();
+        })();
+    </script>
 
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -57,13 +165,11 @@
 
     <div class="gd-layout-indexar flex-1 overflow-hidden">
 
-        <!-- Columna 1 (18%): Menú lateral -->
         <aside class="gd-col-menu gd-scroll-suave">
             <div id="nav-container"></div>
             <div id="contenedorAdminLateral" class="gd-admin-footer"></div>
         </aside>
 
-        <!-- Columna 2 (20%): Cola de documentos pendientes -->
         <section class="gd-col-cola gd-scroll-suave">
             <div class="bg-slate-900 text-white p-2 rounded-md mb-2">
                 <p class="font-bold text-[11px] mb-1">Documentos</p>
@@ -76,7 +182,6 @@
             </div>
         </section>
 
-        <!-- Columna 3 (40%): Visor central del documento -->
         <main class="gd-col-visor gd-scroll-suave">
             <div
                 class="bg-slate-900 text-white h-10 px-3 rounded-t flex items-center justify-between text-xs relative shrink-0">
@@ -112,7 +217,6 @@
             </div>
         </main>
 
-        <!-- Columna 4 (22%): Metadata / Indexar documento -->
         <aside class="gd-col-metadata gd-scroll-suave">
             <div
                 class="metadata-header bg-slate-900 text-white font-bold p-1.5 px-2.5 rounded text-[11px] flex items-center justify-between mb-2.5">
@@ -120,7 +224,6 @@
             </div>
 
             <form id="formIndexacion" class="space-y-2 text-[11px]">
-
                 <div>
                     <label class="block font-medium text-gray-700 mb-0.5">Fecha de Procesamiento:</label>
                     <input type="date" id="fechaProceso" readonly class="gd-campo-input bg-gray-100 cursor-not-allowed">
@@ -181,7 +284,6 @@
 
     </div>
 
-    <!-- Barra de carga centrada fija al salir de la ventana de selección -->
     <div id="overlayCargaDocumento"
         style="display: none; position: fixed; inset: 0; z-index: 999999; background: rgba(15, 23, 42, 0.55); align-items: center; justify-content: center; padding: 16px;">
         <div class="bg-white border border-slate-300 shadow-2xl rounded-lg px-6 py-5 w-full max-w-md text-center space-y-3">
@@ -194,7 +296,6 @@
         </div>
     </div>
 
-    <!-- Modal Cambiar Contraseña (Dentro de la aplicación) -->
     <div id="modalCambioClaveApp" class="fixed inset-0 bg-black/60 hidden items-center justify-center z-50 px-4">
         <div class="bg-white p-6 rounded-lg shadow-xl w-full max-w-sm border border-gray-200 text-xs">
             <div class="flex items-center justify-between mb-3 border-b pb-2">
@@ -243,7 +344,6 @@
         </div>
     </div>
 
-    <!-- Modal Historial de Borrados -->
     <div id="modalHistorialIndex" class="fixed inset-0 bg-black/50 hidden items-center justify-center z-50 px-4">
         <div
             class="bg-white p-5 rounded-lg shadow-xl w-full max-w-2xl border border-gray-200 text-xs max-h-[80vh] flex flex-col">
@@ -256,6 +356,16 @@
         </div>
     </div>
 
+    <script>
+        window.CONFIG_API = Object.assign(
+            {
+                BACKEND_URL: ["localhost", "127.0.0.1"].includes(window.location.hostname)
+                    ? "http://localhost:3000"
+                    : "https://gesti-n-documento.onrender.com"
+            },
+            window.CONFIG_API || {}
+        );
+    </script>
     <script src="js/seguridad-central.js"></script>
     <script src="js/nav.js"></script>
     <script src="js/indexamiento-storage.js"></script>
@@ -264,8 +374,10 @@
     <script src="js/admin-usuarios.js"></script>
     <script src="js/drive-import.js"></script>
     <script src="js/indexamiento.js"></script>
+    <script src="js/envio-indexamiento.js"></script>
+    <script src="js/visor-pdf.js"></script>
+    <script src="js/estado-cola.js"></script>
     <script src="./js/ai-extractor.js"></script>
-    <script src="js/vigilante-sistema.js"></script>
     <script src="js/historial-borrados.js"></script>
 
     <script>
@@ -277,6 +389,7 @@
             let modalObservado = null;
             let obsModal = null;
             let obsCola = null;
+            let rafCola = 0;
 
             function mostrarOverlay() {
                 const overlay = document.getElementById("overlayCargaDocumento");
@@ -303,6 +416,10 @@
                 }
                 if (barra) barra.style.width = "0%";
                 if (txtPct) txtPct.textContent = "0%";
+                if (obsCola) {
+                    obsCola.disconnect();
+                    obsCola = null;
+                }
             }
 
             function actualizarBarraReal(pct, detalle = "") {
@@ -320,9 +437,7 @@
                     pendienteAlSalir = false;
                     totalEsperado = 0;
                     cargadosActuales = 0;
-                    requestAnimationFrame(() => {
-                        ocultarOverlay();
-                    });
+                    requestAnimationFrame(ocultarOverlay);
                 }
             }
 
@@ -349,6 +464,19 @@
                     const pct = (cargadosActuales / totalEsperado) * 100;
                     actualizarBarraReal(pct, `${cargadosActuales} de ${totalEsperado} documentos`);
                 }
+            }
+
+            function armarObservadorCola() {
+                const contCola = document.getElementById("listaDocumentos");
+                if (!contCola || obsCola) return;
+                obsCola = new MutationObserver(() => {
+                    if (rafCola) return;
+                    rafCola = requestAnimationFrame(() => {
+                        rafCola = 0;
+                        sincronizarProgresoPorCola();
+                    });
+                });
+                obsCola.observe(contCola, { childList: true });
             }
 
             function esElementoVisible(el) {
@@ -409,6 +537,7 @@
                 cargadosActuales = 0;
                 pendienteAlSalir = true;
 
+                armarObservadorCola();
                 vigilarCierreDeModal(modal);
                 if (!esElementoVisible(modal)) {
                     activarBarraAlSalirDeVentana();
@@ -425,6 +554,7 @@
                     baseColaInicial = Array.isArray(window.listaDeArchivos) ? window.listaDeArchivos.length : 0;
                     cargadosActuales = 0;
                     pendienteAlSalir = true;
+                    armarObservadorCola();
                 }
                 const primer = lista[0];
                 const nombre = primer ? String(primer.nombre || primer.name || primer.title || "").trim() : "";
@@ -437,17 +567,10 @@
                 reportarDocumentoCargado(nombre);
             }, true);
 
-            const contCola = document.getElementById("listaDocumentos");
-            if (contCola) {
-                obsCola = new MutationObserver(() => {
-                    sincronizarProgresoPorCola();
-                });
-                obsCola.observe(contCola, { childList: true, subtree: true });
-            }
-
             window.setProgresoCargaDocumento = function (pct, detalle = "") {
                 if (!pendienteAlSalir && Number(pct) > 0 && Number(pct) < 100) {
                     pendienteAlSalir = true;
+                    armarObservadorCola();
                 }
                 if (pendienteAlSalir) {
                     actualizarBarraReal(pct, detalle);
@@ -459,6 +582,7 @@
                 totalEsperado = Math.max(1, Number(totalDocs) || 1);
                 cargadosActuales = 0;
                 pendienteAlSalir = true;
+                armarObservadorCola();
                 actualizarBarraReal(0, nombreArchivo ? `0 de ${totalEsperado}: ${nombreArchivo}` : `0 de ${totalEsperado} documentos`);
             };
 
@@ -476,54 +600,81 @@
 
     <script>
         const ROLES_PERMITIDOS = ["administrador", "usuario", "lector"];
-        const URL_BACKEND_INICIO = "https://gesti-n-documento.onrender.com";
+        const URL_BACKEND_INICIO = window.CONFIG_API?.BACKEND_URL || "https://gesti-n-documento.onrender.com";
         let ultimoUsuarioIndexamientoMemoria = typeof window.__ULTIMO_USUARIO_INDEXAMIENTO__ === "string"
             ? window.__ULTIMO_USUARIO_INDEXAMIENTO__
             : "";
 
         function redirigirALogin() {
+            if (window.__GUARDIA_REDIRIGIENDO__) return;
+            try {
+                const ultimo = Number(sessionStorage.getItem("__GUARDIA_INICIO_TS__") || "0");
+                const ahora = Date.now();
+                if (ahora - ultimo < 4000) return;
+                sessionStorage.setItem("__GUARDIA_INICIO_TS__", String(ahora));
+            } catch (_) {}
+            window.__GUARDIA_REDIRIGIENDO__ = true;
             window.location.replace("login.html");
         }
 
+        function esSesionActivaYValida(s) {
+            if (!s || typeof s !== "object") return false;
+            if (s.autenticado === false || s.activo === false || s.activo === 0 || s.habilitado === false) return false;
+            const estado = String(s.estado ?? s.estatus ?? s.status ?? "").trim().toLowerCase();
+            if (estado && ["inactivo", "suspendido", "bloqueado", "baja", "eliminado", "false", "0"].includes(estado)) {
+                return false;
+            }
+            const usuario = String(s.usuario || s.user || "").trim();
+            const rol = String(s.rol || s.role || "").trim().toLowerCase();
+            return Boolean(usuario && ROLES_PERMITIDOS.includes(rol));
+        }
+
         async function verificarSesionServidor() {
-            try {
-                if (window.seguridadCentral) {
-                    const s = typeof window.seguridadCentral.esperarSesion === "function"
-                        ? await window.seguridadCentral.esperarSesion()
-                        : (typeof window.seguridadCentral.cargarSesion === "function"
-                            ? await window.seguridadCentral.cargarSesion()
-                            : window.seguridadCentral.obtenerSesion?.());
+            await (window.__GUARDIA_SESION_PROMISE__ || Promise.resolve(null));
+            const resGuardia = window.__GUARDIA_SESION_RESULT__;
 
-                    const rolSeg = String(s?.rol || "").trim().toLowerCase();
-                    if (s && s.usuario && ROLES_PERMITIDOS.includes(rolSeg)) {
-                        return {
-                            user: String(s.usuario).trim(),
-                            email: s.correo || "",
-                            rol: rolSeg,
-                            debeCambiarClave: Boolean(s.debeCambiarClave)
-                        };
-                    }
-                }
+            if (resGuardia?.estado === "no_autorizado") {
+                return { estado: "no_autorizado", sesion: null };
+            }
 
-                const resp = await fetch(`${URL_BACKEND_INICIO}/api/auth/sesion`, {
-                    method: "GET",
-                    credentials: "include",
-                    cache: "no-store"
-                });
-                if (!resp.ok) return null;
-                const data = await resp.json().catch(() => null);
-                const rolData = String(data?.rol || "").trim().toLowerCase();
-                if (!data || !data.autenticado || !data.usuario || !ROLES_PERMITIDOS.includes(rolData)) {
-                    return null;
-                }
+            if (resGuardia?.estado === "ok" && esSesionActivaYValida(resGuardia.sesion)) {
+                const g = resGuardia.sesion;
                 return {
-                    user: String(data.usuario).trim(),
-                    email: data.correo || "",
-                    rol: rolData,
-                    debeCambiarClave: Boolean(data.debeCambiarClave)
+                    estado: "ok",
+                    sesion: {
+                        user: String(g.usuario || g.user).trim(),
+                        email: g.correo || g.email || "",
+                        rol: String(g.rol || g.role).trim().toLowerCase(),
+                        debeCambiarClave: Boolean(g.debeCambiarClave)
+                    }
+                };
+            }
+
+            try {
+                if (!window.seguridadCentral) return { estado: "error_temporal", sesion: null };
+
+                const s = typeof window.seguridadCentral.esperarSesion === "function"
+                    ? await window.seguridadCentral.esperarSesion()
+                    : (typeof window.seguridadCentral.cargarSesion === "function"
+                        ? await window.seguridadCentral.cargarSesion()
+                        : window.seguridadCentral.obtenerSesion?.());
+
+                const rolSeg = String(s?.rol || "").trim().toLowerCase();
+                if (!esSesionActivaYValida(s) || !ROLES_PERMITIDOS.includes(rolSeg)) {
+                    return { estado: "error_temporal", sesion: null };
+                }
+
+                return {
+                    estado: "ok",
+                    sesion: {
+                        user: String(s.usuario).trim(),
+                        email: s.correo || "",
+                        rol: rolSeg,
+                        debeCambiarClave: Boolean(s.debeCambiarClave)
+                    }
                 };
             } catch (_) {
-                return null;
+                return { estado: "error_temporal", sesion: null };
             }
         }
 
@@ -535,21 +686,45 @@
         });
 
         document.addEventListener("DOMContentLoaded", async () => {
-            const sesion = await verificarSesionServidor();
-            if (!sesion) {
+            const resultado = await verificarSesionServidor();
+            if (resultado.estado === "no_autorizado") {
                 redirigirALogin();
                 return;
             }
 
+            if (!resultado.sesion) {
+                document.documentElement.removeAttribute("data-auth-checking");
+                document.body.style.display = "flex";
+                const avisoTmp = document.getElementById("avisoRolIndex");
+                if (avisoTmp) avisoTmp.textContent = "Verificando sesión con el servidor...";
+                return;
+            }
+
+            const sesion = resultado.sesion;
+            const rol = sesion.rol;
+            if (rol === "lector") {
+                window.location.replace("busqueda.html");
+                return;
+            }
+
+            document.documentElement.removeAttribute("data-auth-checking");
             document.body.style.display = "flex";
             window.sesionActivaServidor = sesion;
 
             try { new AIExtractorButton('.metadata-header'); } catch { }
 
-            const rol = sesion.rol;
             const esAdmin = rol === "administrador";
-            const esLector = rol === "lector";
             const nombreMostrar = sesion.user;
+
+            async function refrescarContadorSiDesdeMysql(usuario) {
+                const clave = String(usuario || nombreMostrar || "").trim();
+                if (!clave) return;
+                if (typeof sincronizarContadorSiDesdeServidor === "function") {
+                    await sincronizarContadorSiDesdeServidor(clave).catch(() => {});
+                }
+            }
+
+            await refrescarContadorSiDesdeMysql(nombreMostrar);
 
             document.getElementById("headerUsuarioTexto").textContent = nombreMostrar;
             document.getElementById("headerRolBadge").textContent = rol;
@@ -702,7 +877,25 @@
                 abrirModalClaveApp(true);
             }
 
-            function limpiarTextosInvitadoSinRol(contenedor) {
+            const contNavObservar = document.getElementById("nav-container");
+            const contAdminObservar = document.getElementById("contenedorAdminLateral");
+            let aplicandoMenu = false;
+            let rafMenu = 0;
+
+            const obsNavMenu = new MutationObserver(() => {
+                if (aplicandoMenu || rafMenu) return;
+                rafMenu = requestAnimationFrame(() => {
+                    rafMenu = 0;
+                    mejorarTarjetaUsuarioMenu();
+                });
+            });
+
+            function conectarObservadoresMenu() {
+                if (contNavObservar) obsNavMenu.observe(contNavObservar, { childList: true, subtree: true });
+                if (contAdminObservar) obsNavMenu.observe(contAdminObservar, { childList: true, subtree: true });
+            }
+
+            function limpiarTextosInvalidosMenu(contenedor) {
                 if (!contenedor) return;
                 const hojas = Array.from(contenedor.querySelectorAll("div, span, p, small, a, button"));
                 hojas.forEach((el) => {
@@ -710,118 +903,100 @@
                     if (el.children.length > 0) return;
                     const txt = (el.textContent || "").trim().toLowerCase();
                     if (txt === "invitado" || txt === "sin rol" || txt === "desconocido") {
-                        if (txt === "invitado") {
-                            el.textContent = nombreMostrar;
-                        } else if (txt === "sin rol") {
-                            el.textContent = rol;
-                        } else {
-                            el.remove();
-                        }
+                        el.remove();
                     }
                 });
             }
 
             function mejorarTarjetaUsuarioMenu() {
-                const navCont = document.getElementById("nav-container");
-                const adminCont = document.getElementById("contenedorAdminLateral");
-                if (!navCont) return;
+                if (!contNavObservar || aplicandoMenu) return;
+                aplicandoMenu = true;
+                obsNavMenu.disconnect();
 
-                limpiarTextosInvitadoSinRol(navCont);
-                limpiarTextosInvitadoSinRol(adminCont);
+                try {
+                    limpiarTextosInvalidosMenu(contNavObservar);
+                    limpiarTextosInvalidosMenu(contAdminObservar);
 
-                const tarjetaExistente = navCont.querySelector("#tarjetaUsuarioMenu");
-                if (tarjetaExistente) {
-                    const elNombre = tarjetaExistente.querySelector(".menu-user-name");
-                    const elRol = tarjetaExistente.querySelector(".menu-user-role");
-                    const elAvatar = tarjetaExistente.querySelector(".menu-user-avatar");
-                    const elMeta = tarjetaExistente.querySelector(".menu-user-meta");
-                    if (elNombre) elNombre.textContent = nombreMostrar;
-                    if (elRol) elRol.textContent = rol;
-                    if (elAvatar) elAvatar.textContent = nombreMostrar.charAt(0).toUpperCase();
-                    if (elMeta) elMeta.textContent = `Sesión activa · ${rol}`;
-                    return;
-                }
+                    const tarjetaExistente = contNavObservar.querySelector("#tarjetaUsuarioMenu");
+                    if (tarjetaExistente) {
+                        const elNombre = tarjetaExistente.querySelector(".menu-user-name");
+                        const elRol = tarjetaExistente.querySelector(".menu-user-role");
+                        const elAvatar = tarjetaExistente.querySelector(".menu-user-avatar");
+                        const elMeta = tarjetaExistente.querySelector(".menu-user-meta");
+                        if (elNombre) elNombre.textContent = nombreMostrar;
+                        if (elRol) elRol.textContent = rol;
+                        if (elAvatar) elAvatar.textContent = nombreMostrar.charAt(0).toUpperCase();
+                        if (elMeta) elMeta.textContent = `Sesión activa · ${rol}`;
+                        return;
+                    }
 
-                const textos = Array.from(navCont.querySelectorAll("div, span, p, small"));
-                const nodoUsuario = textos.find((el) => {
-                    if (el.children.length > 0) return false;
-                    const t = (el.textContent || "").trim().toLowerCase();
-                    return (
-                        t === nombreMostrar.toLowerCase() ||
-                        t === sesion.user.toLowerCase() ||
-                        t === "invitado" ||
-                        t === "sin rol"
-                    );
-                });
+                    const textos = Array.from(contNavObservar.querySelectorAll("div, span, p, small"));
+                    const nodoUsuario = textos.find((el) => {
+                        if (el.children.length > 0) return false;
+                        const t = (el.textContent || "").trim().toLowerCase();
+                        return t === nombreMostrar.toLowerCase() || t === sesion.user.toLowerCase();
+                    });
 
-                const cajaOriginal = nodoUsuario && nodoUsuario.parentElement ? nodoUsuario.parentElement : null;
-                const inicial = nombreMostrar.charAt(0).toUpperCase();
+                    const cajaOriginal = nodoUsuario && nodoUsuario.parentElement ? nodoUsuario.parentElement : null;
+                    const inicial = nombreMostrar.charAt(0).toUpperCase();
 
-                const card = document.createElement("div");
-                card.id = "tarjetaUsuarioMenu";
-                card.className = "menu-user-card";
-                card.setAttribute("role", "button");
-                card.setAttribute("tabindex", "0");
-                card.setAttribute("aria-expanded", "false");
+                    const card = document.createElement("div");
+                    card.id = "tarjetaUsuarioMenu";
+                    card.className = "menu-user-card";
+                    card.setAttribute("role", "button");
+                    card.setAttribute("tabindex", "0");
+                    card.setAttribute("aria-expanded", "false");
 
-                card.innerHTML = `
-                    <div class="menu-user-main">
-                        <div class="menu-user-avatar">${inicial}</div>
-                        <div class="menu-user-info">
-                            <span class="menu-user-name">${nombreMostrar}</span>
-                            <span class="menu-user-role-wrap">
-                                <span class="menu-user-dot"></span>
-                                <span class="menu-user-role">${rol}</span>
-                            </span>
+                    card.innerHTML = `
+                        <div class="menu-user-main">
+                            <div class="menu-user-avatar">${inicial}</div>
+                            <div class="menu-user-info">
+                                <span class="menu-user-name">${nombreMostrar}</span>
+                                <span class="menu-user-role-wrap">
+                                    <span class="menu-user-dot"></span>
+                                    <span class="menu-user-role">${rol}</span>
+                                </span>
+                            </div>
+                            <span class="menu-user-chevron">▾</span>
                         </div>
-                        <span class="menu-user-chevron">▾</span>
-                    </div>
-                    <div class="menu-user-dropdown">
-                        <div class="menu-user-meta">Sesión activa · ${rol}</div>
-                        <button type="button" id="btnAccionClaveMenu" class="menu-user-btn">Cambiar contraseña</button>
-                    </div>
-                `;
+                        <div class="menu-user-dropdown">
+                            <div class="menu-user-meta">Sesión activa · ${rol}</div>
+                            <button type="button" id="btnAccionClaveMenu" class="menu-user-btn">Cambiar contraseña</button>
+                        </div>
+                    `;
 
-                card.addEventListener("click", (e) => {
-                    if (e.target && e.target.id === "btnAccionClaveMenu") return;
-                    const abierta = card.classList.toggle("is-open");
-                    card.setAttribute("aria-expanded", String(abierta));
-                });
-
-                card.addEventListener("keydown", (e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
+                    card.addEventListener("click", (e) => {
+                        if (e.target && e.target.id === "btnAccionClaveMenu") return;
                         const abierta = card.classList.toggle("is-open");
                         card.setAttribute("aria-expanded", String(abierta));
+                    });
+
+                    card.addEventListener("keydown", (e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            const abierta = card.classList.toggle("is-open");
+                            card.setAttribute("aria-expanded", String(abierta));
+                        }
+                    });
+
+                    card.querySelector("#btnAccionClaveMenu")?.addEventListener("click", (e) => {
+                        e.stopPropagation();
+                        abrirModalClaveApp(obligarCambio);
+                    });
+
+                    if (cajaOriginal && cajaOriginal !== contNavObservar) {
+                        cajaOriginal.replaceWith(card);
+                    } else {
+                        contNavObservar.appendChild(card);
                     }
-                });
-
-                card.querySelector("#btnAccionClaveMenu")?.addEventListener("click", (e) => {
-                    e.stopPropagation();
-                    abrirModalClaveApp(obligarCambio);
-                });
-
-                if (cajaOriginal && cajaOriginal !== navCont) {
-                    cajaOriginal.replaceWith(card);
-                } else {
-                    navCont.appendChild(card);
+                } finally {
+                    aplicandoMenu = false;
+                    conectarObservadoresMenu();
                 }
             }
 
             window.sincronizarSesionEnMenu = mejorarTarjetaUsuarioMenu;
             mejorarTarjetaUsuarioMenu();
-
-            const obsNavMenu = new MutationObserver(() => {
-                mejorarTarjetaUsuarioMenu();
-            });
-            const contNavObservar = document.getElementById("nav-container");
-            if (contNavObservar) {
-                obsNavMenu.observe(contNavObservar, { childList: true, subtree: true });
-            }
-            const contAdminObservar = document.getElementById("contenedorAdminLateral");
-            if (contAdminObservar) {
-                obsNavMenu.observe(contAdminObservar, { childList: true, subtree: true });
-            }
 
             const aviso = document.getElementById("avisoRolIndex");
             if (esAdmin) {
@@ -835,19 +1010,6 @@
                     fp.classList.remove("bg-gray-100", "cursor-not-allowed");
                     fp.classList.add("bg-white");
                 }
-            } else if (esLector) {
-                aviso.textContent = "Modo Lector: solo consulta/lectura (indexación y edición deshabilitadas).";
-                aviso.className = "text-slate-600 font-medium";
-                document.querySelectorAll("#formIndexacion input, #formIndexacion textarea, #formIndexacion select").forEach(el => {
-                    el.disabled = true;
-                });
-                ["btnIndexadoSuperior", "btnIndexadoPanel", "btnImportar"].forEach(id => {
-                    const btn = document.getElementById(id);
-                    if (btn) {
-                        btn.style.pointerEvents = "none";
-                        btn.style.opacity = "0.5";
-                    }
-                });
             } else {
                 aviso.textContent = "Modo Usuario: operación de indexación habilitada.";
             }
@@ -865,8 +1027,19 @@
             });
 
             window.addEventListener("seguridad:sesion-actualizada", async () => {
+                const sesionCache = window.seguridadCentral?.obtenerSesion?.();
+                const rolCache = String(sesionCache?.rol || "").trim().toLowerCase();
+                if (esSesionActivaYValida(sesionCache) && ROLES_PERMITIDOS.includes(rolCache)) {
+                    if (rolCache === "lector") {
+                        window.location.replace("busqueda.html");
+                        return;
+                    }
+                    mejorarTarjetaUsuarioMenu();
+                    await refrescarContadorSiDesdeMysql(sesionCache.usuario);
+                    return;
+                }
                 const actualizada = await verificarSesionServidor();
-                if (!actualizada) {
+                if (actualizada.estado === "no_autorizado") {
                     redirigirALogin();
                 }
             });
@@ -886,10 +1059,10 @@
                 if (el.value !== valor) el.value = valor;
             }
 
-            pintarHoyEnFechaProceso();
-            document.addEventListener("DOMContentLoaded", pintarHoyEnFechaProceso);
-            window.addEventListener("load", pintarHoyEnFechaProceso);
-            setInterval(pintarHoyEnFechaProceso, 1000);
+            document.addEventListener("DOMContentLoaded", pintarHoyEnFechaProceso, { once: true });
+            document.addEventListener("visibilitychange", () => {
+                if (document.visibilityState === "visible") pintarHoyEnFechaProceso();
+            });
         })();
     </script>
 </body>

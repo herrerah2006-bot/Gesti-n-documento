@@ -1,7 +1,6 @@
 class ModuloLogin extends BaseSistema {
     static ROLES_VALIDOS = ["administrador", "usuario", "lector"];
     static DESTINO_POST_LOGIN = "inicio.html";
-    static URL_BACKEND = "https://gesti-n-documento.onrender.com";
 
     static FRASES_DESPEDIDA = [
         (u) => `Gracias por tu tiempo hoy, ${u}. ¡Que tengas un lindo día!`,
@@ -65,14 +64,21 @@ class ModuloLogin extends BaseSistema {
 
     obtenerUrlBackend() {
         if (typeof window.obtenerUrlBaseBackend === "function" && window.obtenerUrlBaseBackend !== this.obtenerUrlBackend) {
-            return window.obtenerUrlBaseBackend();
+            return String(window.obtenerUrlBaseBackend() || "").trim().replace(/\/+$/, "");
         }
-        return ModuloLogin.URL_BACKEND;
+        if (typeof super.obtenerUrlBackend === "function") {
+            const baseSuper = String(super.obtenerUrlBackend() || "").trim().replace(/\/+$/, "");
+            if (baseSuper) return baseSuper;
+        }
+        if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+            return "http://localhost:3000";
+        }
+        return "https://gesti-n-documento.onrender.com";
     }
 
     exponerHelperUrl() {
         if (typeof window.obtenerUrlBaseBackend !== "function") {
-            window.obtenerUrlBaseBackend = () => ModuloLogin.URL_BACKEND;
+            window.obtenerUrlBaseBackend = () => this.obtenerUrlBackend();
         }
     }
 
@@ -116,6 +122,14 @@ class ModuloLogin extends BaseSistema {
         }
         this._estadoLoginMemoria.set(clave, String(valor ?? ""));
         return true;
+    }
+
+    limpiarSesionResidencial() {
+        window.__SESION_ACTIVA__ = null;
+        const seg = window.seguridadCentral;
+        if (seg && typeof seg.cerrarSesion === "function") {
+            try { seg.cerrarSesion("login_limpio"); } catch (_) {}
+        }
     }
 
     obtenerIndiceFraseDiaria(total) {
@@ -304,27 +318,32 @@ class ModuloLogin extends BaseSistema {
     }
 
     completarIngreso(usuarioData) {
-        if (!usuarioData?.user || !ModuloLogin.ROLES_VALIDOS.includes(usuarioData.rol)) {
+        const rol = String(usuarioData?.rol || "").trim().toLowerCase();
+        const user = String(usuarioData?.user || "").trim();
+        if (!user || !ModuloLogin.ROLES_VALIDOS.includes(rol)) {
             this.mostrarErrorLogin("⚠ El usuario no tiene un rol válido asignado en la base de datos.");
+            return;
+        }
+        if (usuarioData?.activo !== undefined && Number(usuarioData.activo) !== 1) {
+            this.mostrarErrorLogin("⚠ Usuario no activo.");
             return;
         }
 
         const sesionNormalizada = {
-            user: usuarioData.user,
-            usuario: usuarioData.user,
+            autenticado: true,
+            user,
+            usuario: user,
             email: usuarioData.email || "",
             correo: usuarioData.email || "",
-            rol: usuarioData.rol,
+            rol,
+            debeCambiarClave: Boolean(usuarioData.debeCambiarClave),
             ...(usuarioData.token ? { token: usuarioData.token } : {})
         };
         window.__SESION_ACTIVA__ = sesionNormalizada;
 
-        const seg = window.seguridadCentral || window.SeguridadCentral;
+        const seg = window.seguridadCentral;
         if (seg && typeof seg.establecerSesion === "function") {
             try { seg.establecerSesion(sesionNormalizada); } catch (_) {}
-        } else if (seg) {
-            seg.sesionActual = sesionNormalizada;
-            if (usuarioData.token) seg.token = usuarioData.token;
         }
 
         try {
@@ -333,8 +352,8 @@ class ModuloLogin extends BaseSistema {
             }));
         } catch (_) {}
 
-        this.guardarTextoSeguro("ultimo_usuario_despedida", usuarioData.user);
-        window.location.href = ModuloLogin.DESTINO_POST_LOGIN;
+        this.guardarTextoSeguro("ultimo_usuario_despedida", user);
+        window.location.replace(ModuloLogin.DESTINO_POST_LOGIN);
     }
 
     pintarMovimientoParallax() {
@@ -470,7 +489,8 @@ class ModuloLogin extends BaseSistema {
                 this.mostrarErrorLogin("⚠ Credenciales incorrectas.");
                 return;
             }
-            if (!ModuloLogin.ROLES_VALIDOS.includes(data.rol)) {
+            const rol = String(data.rol || "").trim().toLowerCase();
+            if (!ModuloLogin.ROLES_VALIDOS.includes(rol)) {
                 this.mostrarErrorLogin("⚠ Cuenta sin rol válido en la base de datos.");
                 return;
             }
@@ -478,7 +498,9 @@ class ModuloLogin extends BaseSistema {
             this.completarIngreso({
                 user: data.usuario,
                 email: data.correo,
-                rol: data.rol,
+                rol,
+                activo: data.activo,
+                debeCambiarClave: data.debeCambiarClave,
                 token: data.token
             });
         });
@@ -486,7 +508,7 @@ class ModuloLogin extends BaseSistema {
         this.formRegistro?.addEventListener("submit", async (e) => {
             e.preventDefault();
             const correoInput = (document.getElementById("regCorreo")?.value || "").trim();
-            const nuevoRol = this.regRol?.value || "usuario";
+            const nuevoRol = String(this.regRol?.value || "usuario").trim().toLowerCase();
 
             const validacionCorreo = this.esCorreoReal(correoInput);
             if (!validacionCorreo.valido) {
@@ -530,6 +552,10 @@ class ModuloLogin extends BaseSistema {
         const tokenUrl = (params.get("aprobarToken") || "").trim();
         const vieneDeSalir = params.get("salir") === "1";
 
+        if (vieneDeSalir || (!activarTokenUrl && !tokenUrl)) {
+            this.limpiarSesionResidencial();
+        }
+
         if (!activarTokenUrl && !tokenUrl) {
             this.configurarSplashSinSalto({ vieneDeSalir });
             if (vieneDeSalir) {
@@ -555,6 +581,8 @@ class ModuloLogin extends BaseSistema {
                     user: data.usuario,
                     email: data.correo,
                     rol: data.rol,
+                    activo: data.activo,
+                    debeCambiarClave: data.debeCambiarClave,
                     token: data.token
                 });
                 return;

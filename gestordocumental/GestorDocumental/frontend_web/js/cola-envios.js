@@ -1,173 +1,179 @@
-const CLAVE_ENVIOS_PENDIENTES = "envios_pendientes_backend";
-const URL_BACKEND_EXTERNO = "https://gesti-n-documento.onrender.com";
+class BaseSistema {
+    static TIEMPO_ESPERA_MS = 70000;
 
-const colaMemoria = new Map();
-let reintentandoEnvios = false;
+    constructor(nombreModulo = "modulo") {
+        this.nombreModulo = nombreModulo;
+        this._almacenMemoria = new Map();
+    }
 
-function obtenerUrlBaseBackend() {
-    if (window.baseSistema && typeof window.baseSistema.obtenerUrlBackend === "function") {
-        return window.baseSistema.obtenerUrlBackend();
-    }
-    if (URL_BACKEND_EXTERNO.trim()) {
-        return URL_BACKEND_EXTERNO.trim().replace(/\/+$/, "");
-    }
-    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
-        return window.location.origin;
-    }
-    return "http://192.168.168.64:8080";
-}
+    obtenerUrlBackend() {
+        if (typeof window.URL_BACKEND === "string" && window.URL_BACKEND.trim()) {
+            return window.URL_BACKEND.trim().replace(/\/+$/, "");
+        }
 
-function obtenerTokenSesion() {
-    const seg = window.SeguridadCentral || window.seguridadCentral;
-    if (!seg) return "";
-    if (typeof seg.obtenerToken === "function") {
+        const guardada = this.leerTexto("url_backend", "");
+        if (guardada && guardada.trim()) {
+            return guardada.trim().replace(/\/+$/, "");
+        }
+
+        if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+            return "http://localhost:3000";
+        }
+
+        return "";
+    }
+
+    obtenerTokenSesion() {
+        const seg = window.seguridadCentral || window.SeguridadCentral;
+        if (seg && typeof seg.obtenerToken === "function") {
+            try {
+                const t = seg.obtenerToken();
+                if (t) return String(t).trim();
+            } catch (_) {}
+        }
+        const sesion = this.obtenerSesion();
+        const token = sesion?.token || sesion?.accessToken || seg?.token || "";
+        return token ? String(token).trim() : "";
+    }
+
+    async pedirJson(ruta, opciones = {}) {
+        const base = this.obtenerUrlBackend();
+        const url = ruta.startsWith("http")
+            ? ruta
+            : `${base}${ruta.startsWith("/") ? "" : "/"}${ruta}`;
+
+        const controlador = new AbortController();
+        const timer = setTimeout(
+            () => controlador.abort(),
+            opciones.timeoutMs || BaseSistema.TIEMPO_ESPERA_MS
+        );
+
+        const headers = {
+            "Content-Type": "application/json",
+            ...(opciones.headers || {})
+        };
+        const token = this.obtenerTokenSesion();
+        if (token && !headers.Authorization) {
+            headers.Authorization = `Bearer ${token}`;
+        }
+
         try {
-            const t = seg.obtenerToken();
-            if (t) return String(t).trim();
-        } catch (_) {}
-    }
-    const sesion = typeof seg.obtenerSesion === "function" ? seg.obtenerSesion() : (seg.sesionActual || seg.sesion);
-    const token = sesion?.token || sesion?.accessToken || seg.token || "";
-    return token ? String(token).trim() : "";
-}
-
-function leerColaEnviosPendientes() {
-    if (window.baseSistema && typeof window.baseSistema.leerDato === "function") {
-        const datos = window.baseSistema.leerDato(CLAVE_ENVIOS_PENDIENTES, []);
-        return Array.isArray(datos) ? datos : [];
-    }
-    const datos = colaMemoria.get(CLAVE_ENVIOS_PENDIENTES);
-    return Array.isArray(datos) ? datos : [];
-}
-
-function guardarColaEnviosPendientes(cola) {
-    const lista = Array.isArray(cola) ? cola : [];
-    if (window.baseSistema && typeof window.baseSistema.guardarDato === "function") {
-        window.baseSistema.guardarDato(CLAVE_ENVIOS_PENDIENTES, lista);
-        return;
-    }
-    colaMemoria.set(CLAVE_ENVIOS_PENDIENTES, lista);
-}
-
-function encolarEnvioPendiente(endpoint, payload, idUnicoFila = "") {
-    const cola = leerColaEnviosPendientes();
-    const claveDedupe = idUnicoFila
-        ? `${endpoint}::${idUnicoFila}`
-        : `${endpoint}::${payload.archivo || ""}::${payload.nroContrato || ""}`;
-
-    const existe = cola.some(item => item.claveDedupe === claveDedupe && item.estado === "pendiente");
-    if (existe) return;
-
-    cola.push({
-        idEnvio: `env_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        claveDedupe,
-        endpoint,
-        payload,
-        estado: "pendiente",
-        intentos: 0,
-        ultimoError: "",
-        creadoEn: Date.now(),
-        actualizadoEn: Date.now()
-    });
-    guardarColaEnviosPendientes(cola);
-}
-
-function marcarEnvioConfirmado(claveDedupe) {
-    const cola = leerColaEnviosPendientes();
-    const filtrada = cola.filter(item => item.claveDedupe !== claveDedupe);
-    guardarColaEnviosPendientes(filtrada);
-}
-
-function actualizarEstadoIntentoEnvio(idEnvio, errorMsg = "") {
-    const cola = leerColaEnviosPendientes();
-    const idx = cola.findIndex(item => item.idEnvio === idEnvio);
-    if (idx === -1) return;
-    cola[idx].intentos = (cola[idx].intentos || 0) + 1;
-    cola[idx].ultimoError = String(errorMsg || "");
-    cola[idx].actualizadoEn = Date.now();
-    guardarColaEnviosPendientes(cola);
-}
-
-async function enviarJsonConConfirmacion(endpoint, payload, timeoutMs = 12000) {
-    const baseUrl = obtenerUrlBaseBackend();
-    const url = endpoint.startsWith("http")
-        ? endpoint
-        : `${baseUrl}${endpoint.startsWith("/") ? "" : "/"}${endpoint}`;
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-    const headers = { "Content-Type": "application/json; charset=UTF-8" };
-    const token = obtenerTokenSesion();
-    if (token) {
-        headers.Authorization = `Bearer ${token}`;
-    }
-
-    try {
-        const res = await fetch(url, {
-            method: "POST",
-            headers,
-            credentials: "include",
-            body: JSON.stringify(payload),
-            signal: controller.signal
-        });
-
-        if (!res.ok) {
-            throw new Error(`HTTP ${res.status}`);
+            const resp = await fetch(url, {
+                ...opciones,
+                credentials: opciones.credentials || "include",
+                signal: controlador.signal,
+                headers
+            });
+            const data = await resp.json().catch(() => ({}));
+            return { ok: resp.ok, status: resp.status, data };
+        } catch (err) {
+            const esTimeout = err && err.name === "AbortError";
+            return {
+                ok: false,
+                status: 0,
+                data: {
+                    mensaje: esTimeout
+                        ? "El servidor tardó demasiado en responder."
+                        : (err.message || "Error de conexión con el servidor.")
+                }
+            };
+        } finally {
+            clearTimeout(timer);
         }
+    }
 
-        const texto = await res.text();
-        let dataJson = null;
-        if (texto) {
-            try {
-                dataJson = JSON.parse(texto);
-            } catch (_) {
-                dataJson = { ok: true };
-            }
+    leerDato(clave, defecto = null) {
+        if (!this._almacenMemoria.has(clave)) return defecto;
+        return this._almacenMemoria.get(clave);
+    }
+
+    guardarDato(clave, valor) {
+        this._almacenMemoria.set(clave, valor);
+        return true;
+    }
+
+    leerTexto(clave, defecto = "") {
+        if (!this._almacenMemoria.has(clave)) return defecto;
+        const val = this._almacenMemoria.get(clave);
+        return val !== null && val !== undefined ? String(val) : defecto;
+    }
+
+    guardarTexto(clave, valor) {
+        this._almacenMemoria.set(clave, String(valor ?? ""));
+        return true;
+    }
+
+    borrarClave(clave) {
+        return this._almacenMemoria.delete(clave);
+    }
+
+    obtenerSesion() {
+        const seg = window.seguridadCentral || window.SeguridadCentral;
+        if (seg && typeof seg.tieneSesionValida === "function" && seg.tieneSesionValida()) {
+            return seg.sesionActual;
         }
-
-        if (dataJson && (dataJson.ok === false || dataJson.success === false || dataJson.error)) {
-            throw new Error(dataJson.error || "Respuesta rechazada por el servidor");
+        if (seg && typeof seg.obtenerSesion === "function") {
+            return seg.obtenerSesion();
         }
+        return window.__SESION_ACTIVA__ || null;
+    }
 
-        return dataJson || { ok: true };
-    } finally {
-        clearTimeout(timer);
+    obtenerUsuarioActual(defecto = "") {
+        const sesion = this.obtenerSesion();
+        const usuario = sesion && (sesion.usuario || sesion.user || sesion.correo || sesion.email);
+        return usuario && String(usuario).trim() ? String(usuario).trim() : defecto;
+    }
+
+    obtenerRolActual(defecto = "") {
+        const sesion = this.obtenerSesion();
+        const rol = sesion && (sesion.rol || sesion.role);
+        return rol && String(rol).trim() ? String(rol).trim().toLowerCase() : defecto;
+    }
+
+    esAdmin() {
+        return this.obtenerRolActual("") === "administrador";
+    }
+
+    sanitizarParte(valor) {
+        return String(valor || "")
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]/g, "_");
+    }
+
+    generarId(prefijo = "id") {
+        return `${prefijo}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+
+    obtenerFechaIso(fechaRef = new Date()) {
+        const anio = fechaRef.getFullYear();
+        const mes = String(fechaRef.getMonth() + 1).padStart(2, "0");
+        const dia = String(fechaRef.getDate()).padStart(2, "0");
+        return `${anio}-${mes}-${dia}`;
+    }
+
+    obtenerFechaLatam(fechaRef = new Date()) {
+        const dia = String(fechaRef.getDate()).padStart(2, "0");
+        const mes = String(fechaRef.getMonth() + 1).padStart(2, "0");
+        const anio = fechaRef.getFullYear();
+        return `${dia}/${mes}/${anio}`;
+    }
+
+    obtenerFechaSql(fechaRef = new Date()) {
+        const horas = String(fechaRef.getHours()).padStart(2, "0");
+        const minutos = String(fechaRef.getMinutes()).padStart(2, "0");
+        const segundos = String(fechaRef.getSeconds()).padStart(2, "0");
+        return `${this.obtenerFechaIso(fechaRef)} ${horas}:${minutos}:${segundos}`;
+    }
+
+    ponerTexto(idElemento, valor) {
+        const el = document.getElementById(idElemento);
+        if (!el) return false;
+        el.textContent = String(valor ?? "");
+        return true;
     }
 }
 
-async function procesarColaEnviosPendientes() {
-    if (reintentandoEnvios) return;
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-
-    const cola = leerColaEnviosPendientes();
-    const pendientes = cola.filter(item => item.estado === "pendiente");
-    if (pendientes.length === 0) return;
-
-    reintentandoEnvios = true;
-    try {
-        for (let i = 0; i < pendientes.length; i++) {
-            const item = pendientes[i];
-            try {
-                await enviarJsonConConfirmacion(item.endpoint, item.payload);
-                marcarEnvioConfirmado(item.claveDedupe);
-            } catch (err) {
-                actualizarEstadoIntentoEnvio(item.idEnvio, err?.message || err);
-                break;
-            }
-        }
-    } finally {
-        reintentandoEnvios = false;
-    }
-}
-
-Object.assign(window, {
-    obtenerUrlBaseBackend,
-    leerColaEnviosPendientes,
-    guardarColaEnviosPendientes,
-    encolarEnvioPendiente,
-    marcarEnvioConfirmado,
-    actualizarEstadoIntentoEnvio,
-    enviarJsonConConfirmacion,
-    procesarColaEnviosPendientes
-});
+window.BaseSistema = BaseSistema;
+window.baseSistema = new BaseSistema("sistema");
+window.obtenerUrlBaseBackend = () => window.baseSistema.obtenerUrlBackend();

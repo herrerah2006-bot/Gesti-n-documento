@@ -13,6 +13,28 @@ window.ReportesModales = (() => {
     const CLAVE_EVENTOS_BORRADO = "eventos_borrado_reportes";
     const almacenModalesMemoria = new Map();
 
+    function escaparHtmlModal(valor) {
+        return String(valor ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
+    function esUrlSeguraModal(url) {
+        const raw = String(url || "").trim();
+        if (!raw) return false;
+        if (raw.startsWith("/")) return true;
+        if (raw.startsWith("blob:") || raw.startsWith("data:application/pdf")) return true;
+        try {
+            const parsed = new URL(raw, window.location.origin);
+            return parsed.protocol === "https:" || parsed.protocol === "http:";
+        } catch (_) {
+            return false;
+        }
+    }
+
     function leerMemoriaModal(clave, defecto = null) {
         if (almacenModalesMemoria.has(clave)) {
             return almacenModalesMemoria.get(clave);
@@ -91,6 +113,14 @@ window.ReportesModales = (() => {
         return detalle;
     }
 
+    function montarIframePdfSeguro(contenedor, urlPdf) {
+        contenedor.innerHTML = "";
+        const iframe = document.createElement("iframe");
+        iframe.src = urlPdf;
+        iframe.className = "w-full h-full border-0 rounded bg-white";
+        contenedor.appendChild(iframe);
+    }
+
     async function refrescarPdfEstrictoEnEdicion(reg, btnRefrescar = null) {
         const visorPdf = document.getElementById("visorPdfEdicion");
         if (!visorPdf) return "";
@@ -107,12 +137,12 @@ window.ReportesModales = (() => {
             if (!urlPdf && nombres.length > 0) {
                 urlPdf = await buscarPdfEnIndexedDbEstricto(nombres);
             }
-            if (urlPdf) {
+            if (urlPdf && esUrlSeguraModal(urlPdf)) {
                 if (reg && typeof reg === "object") {
                     reg.pdfUrl = urlPdf;
                     reg.pdfDataUrl = urlPdf;
                 }
-                visorPdf.innerHTML = `<iframe src="${urlPdf}" class="w-full h-full border-0 rounded bg-white"></iframe>`;
+                montarIframePdfSeguro(visorPdf, urlPdf);
                 return urlPdf;
             }
             renderizarVisorPdf(reg);
@@ -164,13 +194,14 @@ window.ReportesModales = (() => {
         asegurarBotonRefrescarEnEditor();
 
         const urlPdf = resolverUrlPdfDeRegistro(reg);
-        if (urlPdf) {
-            visorPdf.innerHTML = `<iframe src="${urlPdf}" class="w-full h-full border-0 rounded bg-white"></iframe>`;
+        if (urlPdf && esUrlSeguraModal(urlPdf)) {
+            montarIframePdfSeguro(visorPdf, urlPdf);
         } else {
+            const nombreArch = escaparHtmlModal(reg?.archivo || reg?.documentoOrigen || "Sin nombre");
             visorPdf.innerHTML = `
                 <div class="h-full flex flex-col items-center justify-center p-4 text-center text-xs text-slate-600 bg-slate-50 rounded border border-dashed border-slate-300">
                     <p class="font-semibold text-slate-800 mb-1">PDF no adjunto en este registro</p>
-                    <p>Archivo: <span class="font-medium">${reg?.archivo || reg?.documentoOrigen || "Sin nombre"}</span></p>
+                    <p>Archivo: <span class="font-medium">${nombreArch}</span></p>
                     <p class="mt-1 text-[11px] text-slate-500">Usa <strong>Refrescar PDF</strong> o revisa el botón <strong>Detalle</strong>.</p>
                 </div>
             `;
@@ -328,13 +359,13 @@ window.ReportesModales = (() => {
         const horaMostrar = reg.horaRegistro && String(reg.horaRegistro).trim() ? String(reg.horaRegistro).trim() : "No registrada";
         const idFilaUnico = extraerIdUnicoFila(reg) || "No asignado";
         const urlPdfRespaldo = resolverUrlPdfDeRegistro(reg);
-        const estadoPdfRespaldo = urlPdfRespaldo
-            ? `<a href="${urlPdfRespaldo}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 underline font-medium">Abrir PDF</a>`
+        const enlaceSeguro = urlPdfRespaldo && esUrlSeguraModal(urlPdfRespaldo)
+            ? `<a href="${escaparHtmlModal(urlPdfRespaldo)}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 underline font-medium">Abrir PDF</a>`
             : `<span class="text-slate-600 font-medium">Sin PDF adjunto (respaldo de registro)</span>`;
 
         contenidoDetalle.innerHTML = `
             <div class="flex items-center justify-between gap-2 pb-1">
-                <span class="text-[11px] text-slate-500">ID MySQL: <strong class="font-mono text-slate-700">${extraerIdRegistro(reg) ?? "-"}</strong></span>
+                <span class="text-[11px] text-slate-500">ID MySQL: <strong class="font-mono text-slate-700">${escaparHtmlModal(extraerIdRegistro(reg) ?? "-")}</strong></span>
                 <button type="button" id="btnRefrescarDetalleRegistro"
                     class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-[11px] font-semibold cursor-pointer transition-colors">
                     Refrescar
@@ -342,31 +373,31 @@ window.ReportesModales = (() => {
             </div>
             <div class="p-2.5 rounded bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-2">
                 <span class="font-semibold text-indigo-900">Usuario que indexó:</span>
-                <span class="font-bold text-indigo-800">${usuarioIndexo}</span>
+                <span class="font-bold text-indigo-800">${escaparHtmlModal(usuarioIndexo)}</span>
             </div>
             <div class="p-2 rounded bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
                 <span class="font-semibold text-slate-800">ID Único de Fila:</span>
-                <span class="font-mono text-[11px] text-slate-700">${idFilaUnico}</span>
+                <span class="font-mono text-[11px] text-slate-700">${escaparHtmlModal(idFilaUnico)}</span>
             </div>
             <div class="p-2 rounded bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
                 <span class="font-semibold text-slate-800">Hora de corte / registro:</span>
-                <span class="font-medium text-slate-700">${horaMostrar}</span>
+                <span class="font-medium text-slate-700">${escaparHtmlModal(horaMostrar)}</span>
             </div>
             <div class="p-2 rounded bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
                 <span class="font-semibold text-slate-800">Respaldo PDF:</span>
-                ${estadoPdfRespaldo}
+                ${enlaceSeguro}
             </div>
             <div class="grid grid-cols-2 gap-2 pt-1">
-                <div><span class="font-semibold">Fecha Proceso:</span> ${reg.fechaProceso || "-"}</div>
-                <div><span class="font-semibold">Fecha Contrato:</span> ${reg.fechaContrato || "-"}</div>
-                <div><span class="font-semibold">No. Distribuidor:</span> ${reg.nroDistribuidor || "-"}</div>
-                <div><span class="font-semibold">No. Folio:</span> ${reg.nroContrato || "-"}</div>
-                <div class="col-span-2"><span class="font-semibold">Cliente:</span> ${reg.nombreCliente || "-"}</div>
-                <div class="col-span-2"><span class="font-semibold">Nombre Empresa:</span> ${reg.nombreEmpresa || "-"}</div>
-                <div class="col-span-2"><span class="font-semibold">Área Empresa:</span> ${reg.areaEmpresa || "-"}</div>
-                <div class="col-span-2"><span class="font-semibold">Carpeta:</span> ${reg.carpeta || "-"}</div>
-                <div class="col-span-2"><span class="font-semibold">Archivo:</span> ${reg.archivo || "-"}</div>
-                <div class="col-span-2"><span class="font-semibold">Observaciones:</span> ${reg.observaciones || "-"}</div>
+                <div><span class="font-semibold">Fecha Proceso:</span> ${escaparHtmlModal(reg.fechaProceso || "-")}</div>
+                <div><span class="font-semibold">Fecha Contrato:</span> ${escaparHtmlModal(reg.fechaContrato || "-")}</div>
+                <div><span class="font-semibold">No. Distribuidor:</span> ${escaparHtmlModal(reg.nroDistribuidor || "-")}</div>
+                <div><span class="font-semibold">No. Folio:</span> ${escaparHtmlModal(reg.nroContrato || "-")}</div>
+                <div class="col-span-2"><span class="font-semibold">Cliente:</span> ${escaparHtmlModal(reg.nombreCliente || "-")}</div>
+                <div class="col-span-2"><span class="font-semibold">Nombre Empresa:</span> ${escaparHtmlModal(reg.nombreEmpresa || "-")}</div>
+                <div class="col-span-2"><span class="font-semibold">Área Empresa:</span> ${escaparHtmlModal(reg.areaEmpresa || "-")}</div>
+                <div class="col-span-2"><span class="font-semibold">Carpeta:</span> ${escaparHtmlModal(reg.carpeta || "-")}</div>
+                <div class="col-span-2"><span class="font-semibold">Archivo:</span> ${escaparHtmlModal(reg.archivo || "-")}</div>
+                <div class="col-span-2"><span class="font-semibold">Observaciones:</span> ${escaparHtmlModal(reg.observaciones || "-")}</div>
             </div>
         `;
 
@@ -407,10 +438,10 @@ window.ReportesModales = (() => {
         cont.innerHTML = hist.map((item) => `
             <div class="border rounded p-2.5 bg-slate-50 flex items-center justify-between gap-2">
                 <div>
-                    <div class="font-bold text-slate-800">[${String(item.tipo || "").toUpperCase()}] ${item.detalle}</div>
-                    <div class="text-[10px] text-gray-500">Por: ${item.usuario} (${item.rol}) — ${item.fecha}</div>
+                    <div class="font-bold text-slate-800">[${escaparHtmlModal(String(item.tipo || "").toUpperCase())}] ${escaparHtmlModal(item.detalle)}</div>
+                    <div class="text-[10px] text-gray-500">Por: ${escaparHtmlModal(item.usuario)} (${escaparHtmlModal(item.rol)}) — ${escaparHtmlModal(item.fecha)}</div>
                 </div>
-                <button type="button" data-restaurar-id="${item.id}"
+                <button type="button" data-restaurar-id="${escaparHtmlModal(item.id)}"
                     class="btn-restaurar-hist px-2.5 py-1 bg-emerald-600 text-white rounded text-[11px] font-semibold hover:bg-emerald-500 cursor-pointer shrink-0">
                     Restaurar
                 </button>

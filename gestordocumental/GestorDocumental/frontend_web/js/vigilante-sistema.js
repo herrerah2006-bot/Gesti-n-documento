@@ -40,12 +40,16 @@
 
     function obtenerBaseBackend() {
         if (typeof window.obtenerUrlBaseBackend === "function") {
-            return window.obtenerUrlBaseBackend();
+            const base = String(window.obtenerUrlBaseBackend() || "").trim().replace(/\/+$/, "");
+            if (base) return base;
+        }
+        if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+            return "http://localhost:3000";
         }
         if (window.location.protocol === "http:" || window.location.protocol === "https:") {
             return window.location.origin;
         }
-        return "https://gesti-n-documento.onrender.com";
+        return "";
     }
 
     function mostrarEstadoVigilante(mensaje, tipo = "info") {
@@ -244,25 +248,21 @@
     async function despertarOComprobarServidor(forzarAviso = false) {
         if (reintentandoConexion) return backendActivo;
         reintentandoConexion = true;
-        const base = obtenerBaseBackend().replace(/\/+$/, "");
+        const base = obtenerBaseBackend();
+        if (!base) {
+            reintentandoConexion = false;
+            return false;
+        }
 
         try {
             const ctrl = new AbortController();
             const t = setTimeout(() => ctrl.abort(), 5000);
 
-            let resp = await fetch(`${base}/`, {
+            const resp = await fetch(`${base}/`, {
                 method: "GET",
                 cache: "no-store",
                 signal: ctrl.signal
             }).catch(() => null);
-
-            if (!resp || resp.status === 404 || resp.status === 405) {
-                resp = await fetch(`${base}/api/usuarios`, {
-                    method: "GET",
-                    cache: "no-store",
-                    signal: ctrl.signal
-                }).catch(() => resp);
-            }
 
             clearTimeout(t);
 

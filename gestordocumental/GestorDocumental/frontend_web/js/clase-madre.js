@@ -1,10 +1,11 @@
 class BaseSistema {
-    static URL_BACKEND_DEFECTO = "https://gesti-n-documento.onrender.com";
     static TIEMPO_ESPERA_MS = 70000;
 
     constructor(nombreModulo = "modulo") {
         this.nombreModulo = nombreModulo;
         this._almacenMemoria = new Map();
+        this._peticionesEnVuelo = new Map();
+        this._cacheRespuestas = new Map();
     }
 
     obtenerUrlBackend() {
@@ -21,7 +22,7 @@ class BaseSistema {
             return "http://localhost:3000";
         }
 
-        return BaseSistema.URL_BACKEND_DEFECTO;
+        return "";
     }
 
     obtenerTokenSesion() {
@@ -43,43 +44,94 @@ class BaseSistema {
             ? ruta
             : `${base}${ruta.startsWith("/") ? "" : "/"}${ruta}`;
 
-        const controlador = new AbortController();
-        const timer = setTimeout(
-            () => controlador.abort(),
-            opciones.timeoutMs || BaseSistema.TIEMPO_ESPERA_MS
-        );
+        const metodo = String(opciones.method || "GET").toUpperCase();
+        const esFormData = typeof FormData !== "undefined" && opciones.body instanceof FormData;
+        const cacheMs = metodo === "GET" ? Number(opciones.cacheMs || 0) : 0;
+        const claveCache = `${metodo}:${url}`;
 
-        const headers = {
-            "Content-Type": "application/json",
-            ...(opciones.headers || {})
-        };
-        const token = this.obtenerTokenSesion();
-        if (token && !headers.Authorization) {
-            headers.Authorization = `Bearer ${token}`;
+        if (cacheMs > 0) {
+            const cached = this._cacheRespuestas.get(claveCache);
+            if (cached && cached.expiraEn > Date.now()) {
+                return cached.resultado;
+            }
         }
 
-        try {
-            const resp = await fetch(url, {
-                ...opciones,
-                credentials: opciones.credentials || "include",
-                signal: controlador.signal,
-                headers
-            });
-            const data = await resp.json().catch(() => ({}));
-            return { ok: resp.ok, status: resp.status, data };
-        } catch (err) {
-            const esTimeout = err && err.name === "AbortError";
-            return {
-                ok: false,
-                status: 0,
-                data: {
-                    mensaje: esTimeout
-                        ? "El servidor tardó demasiado en responder."
-                        : (err.message || "Error de conexión con el servidor.")
+        if (metodo === "GET" && this._peticionesEnVuelo.has(claveCache)) {
+            return this._peticionesEnVuelo.get(claveCache);
+        }
+
+        const ejecutar = async () => {
+            const controlador = new AbortController();
+            const externo = opciones.signal;
+            const onAbortExterno = () => controlador.abort();
+            if (externo) {
+                if (externo.aborted) controlador.abort();
+                else externo.addEventListener("abort", onAbortExterno, { once: true });
+            }
+
+            const timer = setTimeout(
+                () => controlador.abort(),
+                opciones.timeoutMs || BaseSistema.TIEMPO_ESPERA_MS
+            );
+
+            const headers = { ...(opciones.headers || {}) };
+            if (!esFormData && !headers["Content-Type"] && !headers["content-type"]) {
+                headers["Content-Type"] = "application/json";
+            }
+
+            const token = this.obtenerTokenSesion();
+            if (token && !headers.Authorization && !headers.authorization) {
+                headers.Authorization = `Bearer ${token}`;
+            }
+
+            try {
+                const resp = await fetch(url, {
+                    ...opciones,
+                    method: metodo,
+                    credentials: opciones.credentials || "include",
+                    signal: controlador.signal,
+                    headers
+                });
+                const data = await resp.json().catch(() => ({}));
+                const resultado = { ok: resp.ok, status: resp.status, data };
+
+                if (resp.ok && cacheMs > 0) {
+                    this._cacheRespuestas.set(claveCache, {
+                        expiraEn: Date.now() + cacheMs,
+                        resultado
+                    });
                 }
-            };
-        } finally {
-            clearTimeout(timer);
+                return resultado;
+            } catch (err) {
+                const esTimeout = err && err.name === "AbortError";
+                return {
+                    ok: false,
+                    status: 0,
+                    data: {
+                        mensaje: esTimeout
+                            ? "El servidor tardó demasiado en responder."
+                            : (err.message || "Error de conexión con el servidor.")
+                    }
+                };
+            } finally {
+                clearTimeout(timer);
+                if (externo) externo.removeEventListener("abort", onAbortExterno);
+            }
+        };
+
+        const promesa = ejecutar().finally(() => {
+            if (metodo === "GET") this._peticionesEnVuelo.delete(claveCache);
+        });
+
+        if (metodo === "GET") this._peticionesEnVuelo.set(claveCache, promesa);
+        return promesa;
+    }
+
+    invalidarCacheApi(prefijo = "") {
+        for (const clave of this._cacheRespuestas.keys()) {
+            if (!prefijo || clave.includes(prefijo)) {
+                this._cacheRespuestas.delete(clave);
+            }
         }
     }
 

@@ -1,17 +1,16 @@
 window.ReportesApi = (() => {
-    const URL_BACKEND_EXTERNO = "https://gesti-n-documento.onrender.com";
-
     function obtenerBaseUrl() {
         if (typeof window.obtenerUrlBaseBackend === "function") {
-            return window.obtenerUrlBaseBackend();
+            const base = String(window.obtenerUrlBaseBackend() || "").trim().replace(/\/+$/, "");
+            if (base) return base;
         }
-        if (URL_BACKEND_EXTERNO && URL_BACKEND_EXTERNO.trim()) {
-            return URL_BACKEND_EXTERNO.trim().replace(/\/+$/, "");
+        if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+            return "http://localhost:3000";
         }
         if (window.location.protocol === "http:" || window.location.protocol === "https:") {
             return window.location.origin;
         }
-        return "http://localhost:3000";
+        return "";
     }
 
     function construirOpcionesAuth(metodo, body = null) {
@@ -20,7 +19,7 @@ window.ReportesApi = (() => {
             headers["Content-Type"] = "application/json; charset=UTF-8";
         }
 
-        const seg = window.SeguridadCentral;
+        const seg = window.SeguridadCentral || window.seguridadCentral;
         if (seg && typeof seg.obtenerToken === "function") {
             const token = seg.obtenerToken();
             if (token) {
@@ -82,8 +81,9 @@ window.ReportesApi = (() => {
 
     async function actualizarCliente(idMysql, payload) {
         const baseUrl = obtenerBaseUrl();
+        const idSeguro = encodeURIComponent(String(idMysql ?? "").trim());
         const resp = await fetch(
-            `${baseUrl}/api/clientes/${idMysql}`,
+            `${baseUrl}/api/clientes/${idSeguro}`,
             construirOpcionesAuth("PUT", payload)
         );
         const data = await resp.json().catch(() => ({}));
@@ -95,7 +95,8 @@ window.ReportesApi = (() => {
 
     async function eliminarCliente(idMysql) {
         const baseUrl = obtenerBaseUrl();
-        const resp = await fetch(`${baseUrl}/api/clientes/${idMysql}`, construirOpcionesAuth("DELETE"));
+        const idSeguro = encodeURIComponent(String(idMysql ?? "").trim());
+        const resp = await fetch(`${baseUrl}/api/clientes/${idSeguro}`, construirOpcionesAuth("DELETE"));
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || data.status === "error") {
             throw new Error(data.mensaje || `HTTP ${resp.status}`);

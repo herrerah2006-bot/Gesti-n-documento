@@ -1,4 +1,5 @@
 const almacenHistorialMemoria = new Map();
+const LIMITE_HISTORIAL_BORRADOS = 50;
 
 function leerMemoriaHistorial(clave, defecto = null) {
     return almacenHistorialMemoria.has(clave) ? almacenHistorialMemoria.get(clave) : defecto;
@@ -37,7 +38,7 @@ function obtenerHistorialBorrado() {
 }
 
 function guardarHistorialBorrado(historial) {
-    const lista = Array.isArray(historial) ? historial : [];
+    const lista = Array.isArray(historial) ? historial.slice(0, LIMITE_HISTORIAL_BORRADOS) : [];
     guardarMemoriaHistorial("historial_borrados", lista);
     window.__HISTORIAL_BORRADOS__ = lista;
 }

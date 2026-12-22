@@ -21,6 +21,18 @@ window.IndexamientoStorage = (() => {
         return r;
     }
 
+    function obtenerUrlBaseApiStorage() {
+        if (typeof obtenerUrlBaseBackend === "function") {
+            return String(obtenerUrlBaseBackend() || "").replace(/\/+$/, "");
+        }
+        if (window.CONFIG_API?.BACKEND_URL) {
+            return String(window.CONFIG_API.BACKEND_URL).replace(/\/+$/, "");
+        }
+        return ["localhost", "127.0.0.1"].includes(window.location.hostname)
+            ? "http://localhost:3000"
+            : "https://gesti-n-documento.onrender.com";
+    }
+
     function obtenerSesionActual() {
         const sc = window.seguridadCentral || window.SeguridadCentral;
         if (sc) {
@@ -100,22 +112,71 @@ window.IndexamientoStorage = (() => {
     const obtenerCorteActualEtiqueta = () =>
         (new Date().getHours() < 12 ? "AM - Corte 1" : "PM - Corte 2");
 
+    async function sincronizarContadorSiDesdeMySql(usuarioClave = obtenerClaveUsuarioActual()) {
+        const usuario = obtenerUsuarioIndexadorActual();
+        const consulta = usuario && usuario !== "desconocido" ? usuario : String(usuarioClave || "").trim();
+        if (!consulta || consulta === "invitado") return 0;
+
+        try {
+            const resp = await fetch(
+                `${obtenerUrlBaseApiStorage()}/api/usuarios/contador-si?usuario=${encodeURIComponent(consulta)}`,
+                { method: "GET", credentials: "include", cache: "no-store" }
+            );
+            if (!resp.ok) return Number(window.contadorSiActual) || 0;
+            const data = await resp.json().catch(() => null);
+            const raw = data?.contador_si ?? data?.contadorSi ?? data?.usuario?.contador_si;
+            if (raw === undefined || raw === null || !Number.isFinite(Number(raw))) {
+                return Number(window.contadorSiActual) || 0;
+            }
+            const valor = Math.max(0, Number(raw));
+            window.contadorSiActual = valor;
+            const spanSi = document.getElementById("contadorSi");
+            if (spanSi) spanSi.textContent = String(valor);
+            return valor;
+        } catch (_) {
+            return Number(window.contadorSiActual) || 0;
+        }
+    }
+
     function obtenerContadorSiCuarto(usuarioClave = obtenerClaveUsuarioActual()) {
-        const val = parseInt(memoriaTemporal.get(claveContadorSiCuarto(usuarioClave)) ?? "0", 10);
+        sincronizarContadorSiDesdeMySql(usuarioClave);
+        const val = Number(window.contadorSiActual);
         return Number.isNaN(val) || val < 0 ? 0 : val;
     }
 
     function guardarContadorSiCuarto(valor, usuarioClave = obtenerClaveUsuarioActual()) {
         const limpio = Math.max(0, parseInt(valor, 10) || 0);
-        memoriaTemporal.set(claveContadorSiCuarto(usuarioClave), limpio);
+        const usuario = obtenerUsuarioIndexadorActual();
+        const consulta = usuario && usuario !== "desconocido" ? usuario : String(usuarioClave || "").trim();
+        window.contadorSiActual = limpio;
+        const spanSi = document.getElementById("contadorSi");
+        if (spanSi) spanSi.textContent = String(limpio);
+
+        if (consulta && consulta !== "invitado") {
+            fetch(`${obtenerUrlBaseApiStorage()}/api/usuarios/contador-si/sumar`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "include",
+                body: JSON.stringify({ usuario: consulta, valorExacto: limpio, sincronizar: true })
+            }).then(() => sincronizarContadorSiDesdeMySql(usuarioClave)).catch(() => {});
+        }
         return limpio;
     }
 
-    const descontarContadorSiCuarto = (cantidad = 1, usuarioClave = obtenerClaveUsuarioActual()) =>
-        guardarContadorSiCuarto(
-            Math.max(0, obtenerContadorSiCuarto(usuarioClave) - Math.max(0, parseInt(cantidad, 10) || 0)),
-            usuarioClave
-        );
+    const descontarContadorSiCuarto = (cantidad = 1, usuarioClave = obtenerClaveUsuarioActual()) => {
+        const desc = Math.max(0, parseInt(cantidad, 10) || 0);
+        const usuario = obtenerUsuarioIndexadorActual();
+        const consulta = usuario && usuario !== "desconocido" ? usuario : String(usuarioClave || "").trim();
+        if (consulta && consulta !== "invitado" && desc > 0) {
+            fetch(`${obtenerUrlBaseApiStorage()}/api/usuarios/contador-si/restar`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "include",
+                body: JSON.stringify({ usuario: consulta, cantidad: desc })
+            }).then(() => sincronizarContadorSiDesdeMySql(usuarioClave)).catch(() => {});
+        }
+        return Number(window.contadorSiActual) || 0;
+    };
 
     const ajustarContadorPorEliminacionReportes = (
         cantidadEliminada = 1,
@@ -238,6 +299,7 @@ window.IndexamientoStorage = (() => {
         claveContadorSiCuarto,
         claveBorradorInput,
         obtenerCorteActualEtiqueta,
+        sincronizarContadorSiDesdeMySql,
         obtenerContadorSiCuarto,
         guardarContadorSiCuarto,
         descontarContadorSiCuarto,

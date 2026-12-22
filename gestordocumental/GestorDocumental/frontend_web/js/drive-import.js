@@ -21,6 +21,9 @@ function resolverIdDesdeAlias(alias) {
 }
 
 function obtenerBaseBackendDrive() {
+    if (window.__BACKEND_URL__) {
+        return String(window.__BACKEND_URL__).replace(/\/+$/, "");
+    }
     if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
         return "http://localhost:3000";
     }
@@ -49,6 +52,7 @@ function obtenerHeadersDrive() {
 function fetchDrive(url, opciones = {}) {
     return fetch(url, {
         credentials: "include",
+        cache: "no-store",
         ...opciones,
         headers: {
             ...obtenerHeadersDrive(),
@@ -127,7 +131,10 @@ async function cargarContenidoCarpetaDrive(aliasCarpeta, nombreCarpeta) {
         const resp = await fetchDrive(`${base}/api/drive/listar`);
 
         if (!resp.ok) {
-            contenedor.innerHTML = `<div class="p-4 text-center text-red-600">No se pudo leer Google Drive desde el servidor.</div>`;
+            const msg = resp.status === 401
+                ? "Sesión no válida o cookie bloqueada (401). Inicia sesión de nuevo."
+                : "No se pudo leer Google Drive desde el servidor.";
+            contenedor.innerHTML = `<div class="p-4 text-center text-red-600">${msg}</div>`;
             return;
         }
 
@@ -236,23 +243,44 @@ async function importarSeleccionModalDrive() {
 
     const base = obtenerBaseBackendDrive();
     const archivosConvertidos = [];
+    let errores = 0;
 
     for (const pdfMeta of listaFinalPdfs) {
         const resp = await fetchDrive(`${base}/api/drive/archivo/${encodeURIComponent(pdfMeta.id)}`, {
             headers: { "Accept": "application/pdf" }
         });
-        if (!resp.ok) continue;
+        if (!resp.ok) {
+            errores += 1;
+            continue;
+        }
         const blob = await resp.blob();
         archivosConvertidos.push(new File([blob], pdfMeta.name, { type: "application/pdf" }));
         await new Promise(r => setTimeout(r, 30));
     }
 
+    if (archivosConvertidos.length === 0) {
+        await window.terminarCargaDocumento?.();
+        if (errores > 0) {
+            alert("No se pudieron descargar los PDFs de Drive (403 Forbidden).");
+        }
+        return;
+    }
+
     const inputLocal = document.getElementById("inputArchivoPdf");
-    if (inputLocal && archivosConvertidos.length > 0) {
+    if (inputLocal) {
         const dt = new DataTransfer();
         archivosConvertidos.forEach(f => dt.items.add(f));
         inputLocal.files = dt.files;
         inputLocal.dispatchEvent(new Event("change", { bubbles: true }));
+    } else if (typeof window.importarDocumentosDesdeDrive === "function") {
+        await window.importarDocumentosDesdeDrive(
+            archivosConvertidos.map((f, i) => ({
+                id: listaFinalPdfs[i]?.id,
+                nombre: f.name,
+                blob: f,
+                origen: "drive"
+            }))
+        );
     }
 }
 

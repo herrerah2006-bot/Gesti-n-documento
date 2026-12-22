@@ -175,18 +175,16 @@
         </div>
     </div>
 
-    
-    <script>
-        document.addEventListener("DOMContentLoaded", () => {
-            if (window.seguridadCentral && typeof window.seguridadCentral.iniciar === "function") {
-                window.seguridadCentral.iniciar();
-            }
-        });
-    </script>
     <script src="js/seguridad-central.js"></script>
     <script src="js/clase-madre.js"></script>
     <script src="js/login.js"></script>
-    <script src="js/vigilante-sistema.js"></script>
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            if (window.seguridadCentral && typeof window.seguridadCentral.mostrarVistaPrivada === "function") {
+                window.seguridadCentral.mostrarVistaPrivada();
+            }
+        });
+    </script>
 
 </body>
 

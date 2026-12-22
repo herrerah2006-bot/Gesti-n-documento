@@ -39,6 +39,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     let esAdmin = false;
     let puedeGestionarFilas = false;
     let nombreMostrar = "";
+    let modalesInicializados = false;
 
     function obtenerSesionSegura() {
         const seg = window.SeguridadCentral || window.seguridadCentral;
@@ -381,7 +382,13 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (chkTodas) chkTodas.checked = false;
 
         if (registrosFecha.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="${colsBase}" class="p-4 text-center text-gray-500">No hay contratos indexados en MySQL para la fecha y rango de horas seleccionados.</td></tr>`;
+            const trVacio = document.createElement("tr");
+            const tdVacio = document.createElement("td");
+            tdVacio.colSpan = colsBase;
+            tdVacio.className = "p-4 text-center text-gray-500";
+            tdVacio.textContent = "No hay contratos indexados en MySQL para la fecha y rango de horas seleccionados.";
+            trVacio.appendChild(tdVacio);
+            tbody.appendChild(trVacio);
             actualizarContadorSeleccionadas();
             return;
         }
@@ -419,18 +426,25 @@ document.addEventListener("DOMContentLoaded", async () => {
             const carpetaStr = item.carpeta || "";
             const archivoTexto = item.archivo || (folioStr ? `${folioStr}_${clienteStr}.pdf` : clienteStr);
 
-            fila.innerHTML += `
-                <td class="p-2 border-r">${item.fechaProceso || ""}</td>
-                <td class="p-2 border-r">${item.fechaContrato || ""}</td>
-                <td class="p-2 border-r">${item.nroDistribuidor || ""}</td>
-                <td class="p-2 border-r">${folioStr}</td>
-                <td class="p-2 border-r">${clienteStr}</td>
-                <td class="p-2 border-r">${item.observaciones || ""}</td>
-                <td class="p-2 border-r">${item.nombreEmpresa || ""}</td>
-                <td class="p-2 border-r">${item.areaEmpresa || ""}</td>
-                <td class="p-2 border-r">${carpetaStr}</td>
-                <td class="p-2 border-r">${archivoTexto}</td>
-            `;
+            const valores = [
+                item.fechaProceso || "",
+                item.fechaContrato || "",
+                item.nroDistribuidor || "",
+                folioStr,
+                clienteStr,
+                item.observaciones || "",
+                item.nombreEmpresa || "",
+                item.areaEmpresa || "",
+                carpetaStr,
+                archivoTexto
+            ];
+
+            valores.forEach((val) => {
+                const td = document.createElement("td");
+                td.className = "p-2 border-r";
+                td.textContent = String(val);
+                fila.appendChild(td);
+            });
 
             fila.appendChild(crearCeldaAcciones(item, idFila, claveFila, folioStr, clienteStr));
             tbody.appendChild(fila);
@@ -445,6 +459,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     function enlazarModalesActuales() {
+        if (modalesInicializados) return;
+        modalesInicializados = true;
         inicializarEventosModales({
             puedeGestionarFilas,
             onGuardadoEdicion: async () => {

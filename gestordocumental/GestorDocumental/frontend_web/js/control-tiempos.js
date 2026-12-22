@@ -72,7 +72,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
             return "http://localhost:3000";
         }
-        return "https://gesti-n-documento.onrender.com";
+        return "";
     }
 
     async function pedirApi(ruta, opciones = {}, timeoutMs = FETCH_TIMEOUT_MS) {
