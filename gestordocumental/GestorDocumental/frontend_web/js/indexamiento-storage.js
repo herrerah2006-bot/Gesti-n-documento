@@ -25,12 +25,16 @@ window.IndexamientoStorage = (() => {
         if (typeof obtenerUrlBaseBackend === "function") {
             return String(obtenerUrlBaseBackend() || "").replace(/\/+$/, "");
         }
-        if (window.CONFIG_API?.BACKEND_URL) {
-            return String(window.CONFIG_API.BACKEND_URL).replace(/\/+$/, "");
+        if (typeof window.URL_BACKEND === "string" && window.URL_BACKEND.trim()) {
+            return window.URL_BACKEND.trim().replace(/\/+$/, "");
         }
-        return ["localhost", "127.0.0.1"].includes(window.location.hostname)
-            ? "http://localhost:3000"
-            : "https://gesti-n-documento.onrender.com";
+        return "http://localhost:3000";
+    }
+
+    function construirUrlApiStorage(ruta) {
+        const base = obtenerUrlBaseApiStorage();
+        const limpia = ruta.startsWith("/") ? ruta : `/${ruta}`;
+        return `${base}${limpia}`;
     }
 
     function obtenerSesionActual() {
@@ -118,10 +122,14 @@ window.IndexamientoStorage = (() => {
         if (!consulta || consulta === "invitado") return 0;
 
         try {
-            const resp = await fetch(
-                `${obtenerUrlBaseApiStorage()}/api/usuarios/contador-si?usuario=${encodeURIComponent(consulta)}`,
-                { method: "GET", credentials: "include", cache: "no-store" }
+            const url = construirUrlApiStorage(
+                `/api/usuarios/contador-si?usuario=${encodeURIComponent(consulta)}`
             );
+            const resp = await fetch(url, {
+                method: "GET",
+                credentials: "include",
+                cache: "no-store"
+            });
             if (!resp.ok) return Number(window.contadorSiActual) || 0;
             const data = await resp.json().catch(() => null);
             const raw = data?.contador_si ?? data?.contadorSi ?? data?.usuario?.contador_si;
@@ -153,7 +161,7 @@ window.IndexamientoStorage = (() => {
         if (spanSi) spanSi.textContent = String(limpio);
 
         if (consulta && consulta !== "invitado") {
-            fetch(`${obtenerUrlBaseApiStorage()}/api/usuarios/contador-si/sumar`, {
+            fetch(construirUrlApiStorage("/api/usuarios/contador-si/sumar"), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 credentials: "include",
@@ -168,7 +176,7 @@ window.IndexamientoStorage = (() => {
         const usuario = obtenerUsuarioIndexadorActual();
         const consulta = usuario && usuario !== "desconocido" ? usuario : String(usuarioClave || "").trim();
         if (consulta && consulta !== "invitado" && desc > 0) {
-            fetch(`${obtenerUrlBaseApiStorage()}/api/usuarios/contador-si/restar`, {
+            fetch(construirUrlApiStorage("/api/usuarios/contador-si/restar"), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 credentials: "include",

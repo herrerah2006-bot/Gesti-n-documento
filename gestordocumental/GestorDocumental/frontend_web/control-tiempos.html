@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, private">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+    <title>Centro de Gestión Documental - Control de Tiempos</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="icon" type="image/png"
+        href="https://media.licdn.com/dms/image/v2/D4D0BAQEOgR-gXG9TeQ/company-logo_200_200/B4DZ8oiBOpJwAE-/0/1783091434951/itsanet_logo?e=2147483647&v=beta&t=hipCuasSrAzDkMeKcAm6U2gelY2R337rw3pHmNZwNPM">
+    <link rel="stylesheet" href="public/css/base-madre.css">
+    <link rel="stylesheet" href="public/css/estilos.css">
+    <link rel="stylesheet" href="public/css/buttons.css">
+    <link rel="stylesheet" href="public/css/control-tiempos.css">
+</head>
+
+<body class="bg-gray-100 h-screen flex flex-col overflow-hidden text-xs">
+
+    <header class="bg-slate-800 text-white h-10 flex items-center justify-between px-6">
+        <div class="flex space-x-6">
+            <span class="font-bold text-white border-b-2 border-indigo-400 pb-0.5 cursor-pointer">Contratos</span>
+        </div>
+        <div class="flex items-center space-x-3">
+            <span id="headerUsuarioTexto" class="text-gray-300 text-[11px]">Usuario</span>
+            <span id="headerRolBadge"
+                class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-gray-200">rol</span>
+            <div id="headerInicialAvatar"
+                class="w-6 h-6 bg-indigo-600 rounded-full flex items-center justify-center font-bold text-xs">U</div>
+        </div>
+    </header>
+
+    <div class="bg-white border-b border-gray-300 px-6 py-1.5 flex items-center justify-between text-[11px]">
+        <div id="avisoRolTiempos" class="text-gray-500"></div>
+        <div class="flex space-x-2 items-center justify-end">
+            <a href="inicio.html" class="boton-estandar cursor-pointer inline-block text-center no-underline">Regresar a
+                Indexamiento</a>
+        </div>
+    </div>
+
+    <div class="flex-1 flex overflow-hidden">
+
+        <aside class="flex bg-white border-r border-gray-300 overflow-y-auto" id="nav-container">
+        </aside>
+
+        <main class="gd-vista-main">
+            <div class="gd-vista-header">
+                <div class="flex items-center gap-3">
+                    <h2 class="text-base font-bold text-slate-800">Control de Tiempos y Producción</h2>
+                    <span id="estadoCargaTiemposMysql" class="text-[11px] text-slate-500"></span>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button id="btnActualizarTiempos" type="button"
+                        class="bg-indigo-600 text-white px-3 py-1 rounded text-xs hover:bg-indigo-500 cursor-pointer">Actualizar</button>
+                    <button id="btnExportarExcel" type="button"
+                        class="bg-emerald-700 text-white px-3 py-1 rounded text-xs hover:bg-emerald-600 cursor-pointer">Exportar
+                        Excel Control Tiempos</button>
+
+                    <!-- Controles exclusivos para administrador -->
+                    <button id="btnHistorialTiempos" type="button"
+                        class="hidden bg-amber-600 text-white px-3 py-1 rounded text-xs hover:bg-amber-500 cursor-pointer">
+                        Historial de Borrados
+                    </button>
+                    <button id="btnBorrarTablaTiempos" type="button"
+                        class="hidden bg-red-600 text-white px-3 py-1 rounded text-xs hover:bg-red-500 cursor-pointer">
+                        Borrar Tabla
+                    </button>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded mb-3 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-semibold text-slate-700">Buscar por día del mes:</span>
+                    <label for="mesFiltroDias" class="text-gray-700">Mes</label>
+                    <input type="month" id="mesFiltroDias"
+                        class="px-1.5 py-0.5 border border-gray-300 rounded bg-white text-xs">
+                    <label for="diaDesde" class="text-gray-700">Día desde</label>
+                    <input type="number" id="diaDesde" min="1" max="31" placeholder="1"
+                        class="w-16 px-1.5 py-0.5 border border-gray-300 rounded bg-white text-xs text-center">
+                    <label for="diaHasta" class="text-gray-700">Día hasta</label>
+                    <input type="number" id="diaHasta" min="1" max="31" placeholder="31"
+                        class="w-16 px-1.5 py-0.5 border border-gray-300 rounded bg-white text-xs text-center">
+                    <button id="btnBuscarDias" type="button"
+                        class="px-2.5 py-0.5 bg-indigo-600 text-white rounded text-[11px] hover:bg-indigo-500 cursor-pointer">
+                        Buscar días
+                    </button>
+                    <button id="btnLimpiarDias" type="button"
+                        class="px-2.5 py-0.5 bg-slate-200 text-slate-700 rounded text-[11px] hover:bg-slate-300 cursor-pointer">
+                        Limpiar
+                    </button>
+                </div>
+            </div>
+
+            <div class="gd-tabla-wrap gd-scroll-suave">
+                <table class="gd-tabla">
+                    <thead>
+                        <tr>
+                            <th class="text-center w-8">
+                                <input type="checkbox" id="chkSeleccionarTodosTiempos" title="Seleccionar todas">
+                            </th>
+                            <th>FECHA / TURNO</th>
+                            <th>CANTIDAD</th>
+                            <th>HORA INICIO</th>
+                            <th>HORA FIN</th>
+                            <th>CANTIDAD</th>
+                            <th>HORA INICIO</th>
+                            <th>HORA FIN</th>
+                            <th>HORAS POR...</th>
+                            <th>HORAS POR...</th>
+                            <th>TOTAL HORA</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tablaTiemposBody">
+                        <tr class="border-b border-gray-200 hover:bg-gray-50 text-center">
+                            <td colspan="11" class="p-4 text-center text-gray-500">Iniciando vista...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </main>
+
+    </div>
+
+    <!-- Modal Historial de Borrados (Administrador) -->
+    <div id="modalHistorialTiempos" class="fixed inset-0 bg-black/50 hidden items-center justify-center z-50 px-4">
+        <div
+            class="bg-white p-5 rounded-lg shadow-xl w-full max-w-2xl border border-gray-200 text-xs max-h-[80vh] flex flex-col">
+            <div class="flex items-center justify-between border-b pb-2 mb-3">
+                <h3 class="font-bold text-slate-800 text-sm">Historial de Borrados - Control de Tiempos</h3>
+                <button id="btnCerrarHistorialTiempos" type="button"
+                    class="text-gray-400 hover:text-gray-700 cursor-pointer">✕</button>
+            </div>
+            <div id="listaHistorialTiempos" class="overflow-y-auto flex-1 space-y-2 pr-1"></div>
+        </div>
+    </div>
+
+    <script src="js/seguridad-central.js"></script>
+    <script src="js/nav.js"></script>
+    <script src="js/control-tiempos.js"></script>
+    <script src="js/vigilante-sistema.js"></script>
+    <script>
+        document.addEventListener("DOMContentLoaded", async () => {
+            const ROLES_OPERATIVOS = ["administrador", "usuario"];
+            const seg = window.seguridadCentral || window.SeguridadCentral;
+
+            const irALogin = () => {
+                if (seg && typeof seg.cerrarSesion === "function") {
+                    try { seg.cerrarSesion("sesion_no_valida_tiempos"); } catch (_) {}
+                }
+                if (seg && typeof seg.redirigirALogin === "function") {
+                    seg.redirigirALogin("login.html");
+                } else {
+                    window.location.replace("login.html");
+                }
+            };
+
+            if (!seg || typeof seg.exigirSesionORedirigir !== "function") {
+                irALogin();
+                return;
+            }
+
+            const ok = await seg.exigirSesionORedirigir("login.html");
+            if (!ok) return;
+
+            const sesion = typeof seg.obtenerSesion === "function" ? seg.obtenerSesion() : window.__SESION_ACTIVA__;
+            const rol = String(sesion?.rol || sesion?.role || "").trim().toLowerCase();
+            const usuario = String(sesion?.usuario || sesion?.user || sesion?.nombre || "").trim();
+
+            if (!sesion || !usuario || !ROLES_OPERATIVOS.includes(rol)) {
+                if (rol === "lector") {
+                    window.location.replace("busqueda.html");
+                    return;
+                }
+                irALogin();
+                return;
+            }
+        });
+    </script>
+</body>
+
+</html>

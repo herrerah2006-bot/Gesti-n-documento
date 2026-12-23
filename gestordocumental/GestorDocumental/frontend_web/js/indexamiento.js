@@ -12,63 +12,107 @@ if (typeof actualizarListaDocumentos === "function" && actualizarListaDocumentos
     };
 }
 
+function resolverUrlRelativaApi(baseUrl, ruta) {
+    const limpia = ruta.startsWith("/") ? ruta : `/${ruta}`;
+    const base = String(baseUrl || "").trim().replace(/\/+$/, "");
+    return base ? `${base}${limpia}` : limpia;
+}
+
+let promesaImportacionDriveActiva = null;
+let firmaUltimoLoteDrive = "";
+let tsUltimoLoteDrive = 0;
+
+function construirFirmaLoteDrive(lista) {
+    return lista
+        .map((item) => {
+            const id = String(item?.id || item?.fileId || "").trim();
+            const nombre = String(item?.nombre || item?.name || "").trim().toLowerCase();
+            const size = Number(item?.blob?.size || item?.size || 0);
+            return `${id}|${nombre}|${size}`;
+        })
+        .sort()
+        .join(";");
+}
+
 window.importarDocumentosDesdeDrive = async function (documentosEntrantes) {
     const lista = Array.isArray(documentosEntrantes)
         ? documentosEntrantes
         : (documentosEntrantes ? [documentosEntrantes] : []);
     if (!lista.length) return;
 
-    if (typeof siguienteTokenCarga === "function") {
-        siguienteTokenCarga();
+    const firma = construirFirmaLoteDrive(lista);
+    const ahora = Date.now();
+    if (firma && firma === firmaUltimoLoteDrive && ahora - tsUltimoLoteDrive < 1200) {
+        return promesaImportacionDriveActiva;
+    }
+    if (promesaImportacionDriveActiva) {
+        await promesaImportacionDriveActiva.catch(() => {});
     }
 
-    const primer = String(lista[0]?.nombre || lista[0]?.name || "documento_drive.pdf").trim();
-    window.iniciarCargaDocumento?.(
-        lista.length > 1 ? `${lista.length} documentos (${primer})` : primer
-    );
+    firmaUltimoLoteDrive = firma;
+    tsUltimoLoteDrive = ahora;
 
-    const baseUrl = typeof obtenerUrlBaseApiIdx === "function" ? obtenerUrlBaseApiIdx() : "";
-    const st = window.IndexamientoStorage || null;
+    const ejecutar = async () => {
+        const token = typeof siguienteTokenCarga === "function" ? siguienteTokenCarga() : 0;
+        const primer = String(lista[0]?.nombre || lista[0]?.name || "documento_drive.pdf").trim();
+        window.iniciarCargaDocumento?.(
+            lista.length > 1 ? `${lista.length} documentos (${primer})` : primer
+        );
 
-    try {
-        if (typeof agregarArchivosALaCola === "function") {
-            await agregarArchivosALaCola(lista, async (item, u) => {
-                if (!item) return null;
-                const nombre = String(item.nombre || item.name || "documento_drive.pdf").trim();
-                if (typeof permitirDocumentoReimportado === "function") {
-                    permitirDocumentoReimportado(nombre);
-                }
-                const driveId = item.id || item.fileId || "";
-                let url = item.url || item.downloadUrl || item.webContentLink || "";
-                let pdfDataUrl = "";
+        const baseUrl = typeof obtenerUrlBaseApiIdx === "function" ? obtenerUrlBaseApiIdx() : "";
+        const st = window.IndexamientoStorage || null;
 
-                if (item.blob instanceof Blob) {
-                    await st?.guardarPdfCuartoUsuario?.(
-                        new File([item.blob], nombre, { type: item.blob.type || "application/pdf" }),
-                        u
-                    );
-                    if (typeof MAX_PDF_BYTES_ESTADO === "number" && typeof archivoBlobADataUrl === "function" && item.blob.size <= MAX_PDF_BYTES_ESTADO) {
-                        pdfDataUrl = await archivoBlobADataUrl(item.blob);
+        try {
+            if (typeof agregarArchivosALaCola === "function") {
+                await agregarArchivosALaCola(lista, async (item, u) => {
+                    if (!item) return null;
+                    if (typeof esTokenVigente === "function" && token && !esTokenVigente(token)) return null;
+
+                    const nombre = String(item.nombre || item.name || "documento_drive.pdf").trim();
+                    if (typeof permitirDocumentoReimportado === "function") {
+                        permitirDocumentoReimportado(nombre);
                     }
-                    url = URL.createObjectURL(item.blob);
-                } else if (!url && driveId) {
-                    url = `${baseUrl}/api/drive/archivo/${encodeURIComponent(driveId)}`;
-                }
+                    const driveId = item.id || item.fileId || "";
+                    let url = item.url || item.downloadUrl || item.webContentLink || "";
+                    let pdfDataUrl = "";
 
-                return (url || pdfDataUrl)
-                    ? {
-                        nombre,
-                        url,
-                        pdfDataUrl: pdfDataUrl || undefined,
-                        origen: "drive",
-                        driveId: driveId || undefined
+                    if (item.blob instanceof Blob) {
+                        await st?.guardarPdfCuartoUsuario?.(
+                            new File([item.blob], nombre, { type: item.blob.type || "application/pdf" }),
+                            u
+                        );
+                        if (
+                            typeof MAX_PDF_BYTES_ESTADO === "number" &&
+                            typeof archivoBlobADataUrl === "function" &&
+                            item.blob.size <= MAX_PDF_BYTES_ESTADO
+                        ) {
+                            pdfDataUrl = await archivoBlobADataUrl(item.blob);
+                        }
+                        url = URL.createObjectURL(item.blob);
+                    } else if (!url && driveId) {
+                        url = resolverUrlRelativaApi(baseUrl, `/api/drive/archivo/${encodeURIComponent(driveId)}`);
                     }
-                    : null;
-            });
+
+                    return (url || pdfDataUrl)
+                        ? {
+                            nombre,
+                            url,
+                            pdfDataUrl: pdfDataUrl || undefined,
+                            origen: "drive",
+                            driveId: driveId || undefined
+                        }
+                        : null;
+                });
+            }
+        } finally {
+            await window.terminarCargaDocumento?.();
         }
-    } finally {
-        await window.terminarCargaDocumento?.();
-    }
+    };
+
+    promesaImportacionDriveActiva = ejecutar().finally(() => {
+        promesaImportacionDriveActiva = null;
+    });
+    return promesaImportacionDriveActiva;
 };
 
 window.addEventListener("drive:documentos-importados", (e) => {
@@ -78,6 +122,18 @@ window.addEventListener("drive:documentos-importados", (e) => {
 
 document.addEventListener("DOMContentLoaded", async () => {
     const st = window.IndexamientoStorage || null;
+    let rehidratandoCuarto = false;
+
+    const rehidratarSeguro = async (usuarioClave) => {
+        if (rehidratandoCuarto || typeof cargarCuartoDeUsuario !== "function") return;
+        if (typeof estadoIdx === "object" && estadoIdx.sincronizandoEstadoServidor) return;
+        rehidratandoCuarto = true;
+        try {
+            await cargarCuartoDeUsuario(usuarioClave);
+        } finally {
+            rehidratandoCuarto = false;
+        }
+    };
 
     if (typeof inicializarAvatarInteractivo === "function") inicializarAvatarInteractivo();
     if (typeof configurarControlesColaDocumentos === "function") configurarControlesColaDocumentos();
@@ -89,7 +145,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     window.procesarEventosBorradoReportes?.();
     window.renderizarContadorSiCuarto?.(usuarioInicial);
 
-    if (typeof cargarCuartoDeUsuario === "function") await cargarCuartoDeUsuario(usuarioInicial);
+    await rehidratarSeguro(usuarioInicial);
     if (typeof procesarColaEnviosPendientes === "function") await procesarColaEnviosPendientes();
     if (typeof enlazarEnvioIndexacion === "function") enlazarEnvioIndexacion();
 
@@ -98,30 +154,30 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (typeof programarSincronizacionEstadoServidor === "function") programarSincronizacionEstadoServidor(200);
     });
 
-    window.addEventListener("reportes:fila-eliminada", (e) => {
+    window.addEventListener("reportes:fila-eliminada", async (e) => {
         const d = e?.detail || {};
         if (typeof aplicarRestaSiSoloAlDueno === "function") {
-            aplicarRestaSiSoloAlDueno({
+            await aplicarRestaSiSoloAlDueno({
                 idFila: d.idUnicoFila || d.filaId || d.idRegistro || "",
                 autorIndexador: d.usuarioIndexo || d.usuario_indexo || "",
                 cantidad: Math.max(1, parseInt(d.cantidad ?? 1, 10) || 1)
             });
         }
         if (typeof sincronizarContadorSiDesdeServidor === "function") {
-            sincronizarContadorSiDesdeServidor(obtenerClaveUsuarioSiActual(), { permitirBajar: true });
+            await sincronizarContadorSiDesdeServidor(obtenerClaveUsuarioSiActual(), { permitirBajar: true });
         }
     });
 
-    window.addEventListener("reportes:limpieza-total", (e) => {
-        window.limpiarTicketsSiPorLimpiezaTotal?.(e?.detail?.idsUnicosFila, e?.detail?.borradosPorUsuario);
+    window.addEventListener("reportes:limpieza-total", async (e) => {
+        await window.limpiarTicketsSiPorLimpiezaTotal?.(e?.detail?.idsUnicosFila, e?.detail?.borradosPorUsuario);
         if (typeof sincronizarContadorSiDesdeServidor === "function") {
-            sincronizarContadorSiDesdeServidor(obtenerClaveUsuarioSiActual(), { permitirBajar: true });
+            await sincronizarContadorSiDesdeServidor(obtenerClaveUsuarioSiActual(), { permitirBajar: true });
         }
     });
 
     window.addEventListener("seguridad:sesion-actualizada", async () => {
         if (typeof inicializarAvatarInteractivo === "function") inicializarAvatarInteractivo();
-        if (typeof cargarCuartoDeUsuario === "function") await cargarCuartoDeUsuario(obtenerClaveUsuarioSiActual());
+        await rehidratarSeguro(obtenerClaveUsuarioSiActual());
     });
 
     if (typeof SELECTOR_CAMPOS_FORM === "string") {
@@ -151,7 +207,11 @@ document.addEventListener("DOMContentLoaded", async () => {
                         permitirDocumentoReimportado(archivo.name);
                     }
                     await st?.guardarPdfCuartoUsuario?.(archivo, u);
-                    const dataUrl = (typeof MAX_PDF_BYTES_ESTADO === "number" && typeof archivoBlobADataUrl === "function" && archivo.size <= MAX_PDF_BYTES_ESTADO)
+                    const dataUrl = (
+                        typeof MAX_PDF_BYTES_ESTADO === "number" &&
+                        typeof archivoBlobADataUrl === "function" &&
+                        archivo.size <= MAX_PDF_BYTES_ESTADO
+                    )
                         ? await archivoBlobADataUrl(archivo)
                         : "";
                     return {
@@ -168,8 +228,15 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
     });
 
-    document.getElementById("btnGuardar")?.addEventListener("click", () => {
-        if (typeof guardarMetadataEnServidor === "function") guardarMetadataEnServidor();
+    const btnGuardar = document.getElementById("btnGuardar");
+    btnGuardar?.addEventListener("click", async () => {
+        if (typeof guardarMetadataEnServidor !== "function" || btnGuardar.disabled) return;
+        btnGuardar.disabled = true;
+        try {
+            await guardarMetadataEnServidor();
+        } finally {
+            btnGuardar.disabled = false;
+        }
     });
 
     document.getElementById("btnAnterior")?.addEventListener("click", () => {
@@ -186,38 +253,46 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
     });
 
-    document.addEventListener("visibilitychange", async () => {
-        if (document.visibilityState !== "visible") return;
+    const alVolverVisible = async () => {
+        if (document.visibilityState === "hidden") return;
         if (typeof ponerFechaActualHoy === "function") ponerFechaActualHoy(false);
         const u = typeof obtenerClaveUsuarioSiActual === "function" ? obtenerClaveUsuarioSiActual() : "";
-        if (typeof cargarCuartoDeUsuario === "function") await cargarCuartoDeUsuario(u);
+        await rehidratarSeguro(u);
         if (typeof procesarColaEnviosPendientes === "function") await procesarColaEnviosPendientes();
+    };
+
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") alVolverVisible();
     });
 
-    window.addEventListener("pageshow", async () => {
-        if (typeof ponerFechaActualHoy === "function") ponerFechaActualHoy(false);
-        const u = typeof obtenerClaveUsuarioSiActual === "function" ? obtenerClaveUsuarioSiActual() : "";
-        if (typeof cargarCuartoDeUsuario === "function") await cargarCuartoDeUsuario(u);
-        if (typeof procesarColaEnviosPendientes === "function") await procesarColaEnviosPendientes();
+    window.addEventListener("pageshow", (e) => {
+        if (e.persisted) alVolverVisible();
     });
 
-    window.addEventListener("pagehide", () => {
+    window.addEventListener("pagehide", (e) => {
+        const sesionOk = typeof exigirSesionIdx === "function" ? exigirSesionIdx() : true;
         if (
+            sesionOk &&
             typeof estadoIdx === "object" &&
             !estadoIdx.sincronizandoEstadoServidor &&
-            (estadoIdx.listaDeArchivos.length || (typeof recolectarBorradorFormularioActual === "function" && Object.values(recolectarBorradorFormularioActual()).some(Boolean)))
+            (
+                estadoIdx.listaDeArchivos.length ||
+                (typeof recolectarBorradorFormularioActual === "function" && Object.values(recolectarBorradorFormularioActual()).some(Boolean))
+            )
         ) {
             const baseUrl = typeof obtenerUrlBaseApiIdx === "function" ? obtenerUrlBaseApiIdx() : "";
-            const payload = typeof construirPayloadEstadoServidor === "function" ? construirPayloadEstadoServidor() : {};
-            fetch(`${baseUrl}/api/indexamiento/estado`, {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                credentials: "include",
-                keepalive: true,
-                body: JSON.stringify(payload)
-            }).catch(() => {});
+            const payload = typeof construirPayloadEstadoServidor === "function" ? construirPayloadEstadoServidor() : null;
+            if (payload) {
+                fetch(resolverUrlRelativaApi(baseUrl, "/api/indexamiento/estado"), {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    credentials: "include",
+                    keepalive: true,
+                    body: JSON.stringify(payload)
+                }).catch(() => {});
+            }
         }
-        if (typeof estadoIdx === "object" && Array.isArray(estadoIdx.listaDeArchivos)) {
+        if (!e.persisted && typeof estadoIdx === "object" && Array.isArray(estadoIdx.listaDeArchivos)) {
             estadoIdx.listaDeArchivos.forEach((d) => {
                 if (typeof revocarUrlSiEsBlob === "function") revocarUrlSiEsBlob(d?.url);
             });

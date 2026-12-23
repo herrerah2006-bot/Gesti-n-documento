@@ -29,7 +29,9 @@ function marcarEnvioConfirmado(claveDedupe) {
 }
 
 function encolarEnvioPendiente(ruta, payload, idUnico = "") {
-    const clave = idUnico ? `${ruta}::${idUnico}` : `${ruta}::${payload?.archivo || ""}::${payload?.nroContrato || ""}`;
+    const clave = idUnico
+        ? `${ruta}::${idUnico}`
+        : `${ruta}::${payload?.archivo || ""}::${payload?.nroContrato || ""}`;
     const mapa = leerMapaPendientesIdx();
     mapa[clave] = {
         ruta,
@@ -41,9 +43,60 @@ function encolarEnvioPendiente(ruta, payload, idUnico = "") {
     return clave;
 }
 
+function extraerIdDesdeRespuestaApi(data) {
+    if (!data || typeof data !== "object") return null;
+    const candidatos = [
+        data.id,
+        data.idMysql,
+        data.id_mysql,
+        data.insertId,
+        data.insert_id,
+        data.data?.id,
+        data.data?.idMysql,
+        data.data?.id_mysql,
+        data.registro?.id
+    ];
+    for (const val of candidatos) {
+        if (val !== null && val !== undefined && String(val).trim() !== "") return val;
+    }
+    return null;
+}
+
+function emitirSincronizacionReporte(registro, idMysql = null) {
+    const payload = {
+        tipo: "indexado",
+        id: idMysql ?? registro?.id ?? null,
+        idUnicoFila: registro?.idUnicoFila || "",
+        timestamp: Date.now(),
+        registro: {
+            ...registro,
+            id: idMysql ?? registro?.id ?? null
+        }
+    };
+
+    try {
+        window.dispatchEvent(new CustomEvent("documento:indexado", { detail: payload }));
+    } catch {}
+
+    try {
+        localStorage.setItem("docmanager_indexacion_sync", JSON.stringify(payload));
+    } catch {}
+
+    try {
+        if ("BroadcastChannel" in window) {
+            const canal = new BroadcastChannel("docmanager_reportes_sync");
+            canal.postMessage(payload);
+            canal.close();
+        }
+    } catch {}
+}
+
 async function enviarJsonConConfirmacion(ruta, payload, intentos = 2) {
-    const baseUrl = obtenerUrlBaseApiIdx();
-    const url = ruta.startsWith("http") ? ruta : `${baseUrl}${ruta.startsWith("/") ? "" : "/"}${ruta}`;
+    const baseUrl = typeof obtenerUrlBaseApiIdx === "function"
+        ? String(obtenerUrlBaseApiIdx() || "").replace(/\/+$/, "")
+        : "";
+    const rutaLimpia = ruta.startsWith("/") ? ruta : `/${ruta}`;
+    const url = ruta.startsWith("http") ? ruta : `${baseUrl}${rutaLimpia}`;
     let ultimoError = null;
 
     for (let i = 0; i < intentos; i++) {
@@ -90,8 +143,22 @@ async function guardarMetadataEnServidor(nombreArchivoParam = "", usuarioIndexoP
     const nro = document.getElementById("nroContrato")?.value.trim() || datosExtra?.nroContrato || "";
     const cli = document.getElementById("nombreCliente")?.value.trim() || datosExtra?.nombreCliente || "";
     const docAct = obtenerDocumentoActivoEnPantalla();
-    const archivo = nombreArchivoParam || estadoIdx.ultimoNombreArchivo || (nro && cli ? `${nro}_${cli}.pdf` : "") || docAct?.nombre || estadoIdx.listaDeArchivos[0]?.nombre || "Sin nombre";
-    const usuario = String(usuarioIndexoParam || st?.obtenerUsuarioIndexadorActual?.() || obtenerClaveUsuarioSiActual() || "").trim();
+    const archivo =
+        nombreArchivoParam ||
+        estadoIdx.ultimoNombreArchivo ||
+        (nro && cli ? `${nro}_${cli}.pdf` : "") ||
+        docAct?.nombre ||
+        estadoIdx.listaDeArchivos[0]?.nombre ||
+        "Sin nombre";
+    const usuario = String(
+        usuarioIndexoParam ||
+        st?.obtenerUsuarioIndexadorActual?.() ||
+        obtenerClaveUsuarioSiActual() ||
+        ""
+    ).trim();
+    const horaResuelta = String(datosExtra?.horaRegistro || datosExtra?.hora_registro || "").trim();
+    const pdfUrlResuelta = String(datosExtra?.pdfUrl || datosExtra?.pdf_url || "").trim();
+    const pdfDataUrlResuelta = String(datosExtra?.pdfDataUrl || datosExtra?.pdf_data_url || "").trim();
 
     const data = {
         idUnicoFila: idUnicoFilaParam || datosExtra?.idUnicoFila || "",
@@ -100,27 +167,43 @@ async function guardarMetadataEnServidor(nombreArchivoParam = "", usuarioIndexoP
         nroDistribuidor: document.getElementById("nroDistribuidor")?.value || datosExtra?.nroDistribuidor || "",
         nroContrato: nro,
         nombreCliente: cli,
-        observaciones: document.getElementById("obsHojas")?.value.trim() || document.getElementById("observaciones")?.value.trim() || datosExtra?.observaciones || "",
+        observaciones:
+            document.getElementById("obsHojas")?.value.trim() ||
+            document.getElementById("observaciones")?.value.trim() ||
+            datosExtra?.observaciones ||
+            "",
         nombreEmpresa: document.getElementById("nombreEmpresa")?.value || datosExtra?.nombreEmpresa || "",
         codigoEmpresa: document.getElementById("codigoEmpresa")?.value || datosExtra?.codigoEmpresa || "",
         areaEmpresa: document.getElementById("areaEmpresa")?.value || datosExtra?.areaEmpresa || "",
         corte: datosExtra?.corte || st?.obtenerCorteActualEtiqueta?.() || "",
         documentoOrigen: datosExtra?.documentoOrigen || docAct?.nombre || "",
         archivo,
+        pdfUrl: pdfUrlResuelta,
+        pdf_url: pdfUrlResuelta,
+        pdfDataUrl: pdfDataUrlResuelta,
+        pdf_data_url: pdfDataUrlResuelta,
+        horaRegistro: horaResuelta,
+        hora_registro: horaResuelta,
         usuarioIndexo: usuario,
         usuario_indexo: usuario
     };
 
-    const claveDedupe = idUnicoFilaParam ? `/api/clientes::${idUnicoFilaParam}` : `/api/clientes::${archivo}::${nro}`;
+    const claveDedupe = idUnicoFilaParam
+        ? `/api/clientes::${idUnicoFilaParam}`
+        : `/api/clientes::${archivo}::${nro}`;
     encolarEnvioPendiente("/api/clientes", data, idUnicoFilaParam || "");
 
     try {
-        await enviarJsonConConfirmacion("/api/clientes", data);
+        const respuesta = await enviarJsonConConfirmacion("/api/clientes", data);
         marcarEnvioConfirmado(claveDedupe);
-        return true;
+        return {
+            ok: true,
+            idMysql: extraerIdDesdeRespuestaApi(respuesta),
+            respuesta
+        };
     } catch (err) {
         console.warn("[Indexamiento] Falló guardarMetadataEnServidor:", err?.message || err);
-        return false;
+        return { ok: false, idMysql: null, respuesta: null };
     }
 }
 
@@ -153,7 +236,10 @@ async function guardarControlTiemposEnServidor(fechaStr, corte) {
 function enlazarEnvioIndexacion() {
     let enCurso = false;
     const lock = new Set();
-    const botones = [document.getElementById("btnIndexadoSuperior"), document.getElementById("btnIndexadoPanel")].filter(Boolean);
+    const botones = [
+        document.getElementById("btnIndexadoSuperior"),
+        document.getElementById("btnIndexadoPanel")
+    ].filter(Boolean);
     const setBloqueo = (b) => botones.forEach((btn) => {
         btn.disabled = b;
         btn.setAttribute("aria-disabled", String(b));
@@ -173,8 +259,15 @@ function enlazarEnvioIndexacion() {
         if (!doc) return alert("⚠ Error: Debe seleccionar el documento que desea indexar en su cuarto.");
 
         ponerFechaActualHoy(false);
-        const vals = ["fechaContrato", "nroDistribuidor", "nroContrato", "nombreCliente", "nombreEmpresa", "codigoEmpresa", "areaEmpresa"]
-            .map((id) => document.getElementById(id)?.value.trim() || "");
+        const vals = [
+            "fechaContrato",
+            "nroDistribuidor",
+            "nroContrato",
+            "nombreCliente",
+            "nombreEmpresa",
+            "codigoEmpresa",
+            "areaEmpresa"
+        ].map((id) => document.getElementById(id)?.value.trim() || "");
         if (vals.some((v) => !v)) {
             return alert("⚠ Error: Todos los apartados y campos de la metadata deben estar llenos antes de indexar el contrato.");
         }
@@ -194,6 +287,7 @@ function enlazarEnvioIndexacion() {
             const ahora = new Date();
             const fechaLatam = obtenerFechaFormateada("latam", ahora);
             const corteTag = st?.obtenerCorteActualEtiqueta?.() || "";
+            const horaExacta = `${String(ahora.getHours()).padStart(2, "0")}:${String(ahora.getMinutes()).padStart(2, "0")}:${String(ahora.getSeconds()).padStart(2, "0")}`;
 
             await st?.guardarPdfLoteReporte?.(nombreGenerado, doc, usuarioClave);
             const pdfViajero = await prepararPdfParaViaje(doc, usuarioClave);
@@ -205,7 +299,10 @@ function enlazarEnvioIndexacion() {
                 nroDistribuidor: vals[1],
                 nroContrato: vals[2],
                 nombreCliente: vals[3],
-                observaciones: document.getElementById("obsHojas")?.value.trim() || document.getElementById("observaciones")?.value.trim() || "",
+                observaciones:
+                    document.getElementById("obsHojas")?.value.trim() ||
+                    document.getElementById("observaciones")?.value.trim() ||
+                    "",
                 nombreEmpresa: vals[4],
                 codigoEmpresa: vals[5],
                 areaEmpresa: vals[6],
@@ -213,24 +310,40 @@ function enlazarEnvioIndexacion() {
                 archivo: nombreGenerado,
                 documentoOrigen: doc.nombre || "",
                 pdfUrl: pdfViajero,
+                pdf_url: pdfViajero,
                 pdfDataUrl: pdfViajero,
+                pdf_data_url: pdfViajero,
                 cuentaSi: 1,
                 usuarioIndexo: usuarioIdx,
                 usuario_indexo: usuarioIdx,
                 fechaRegistro: ahora.toLocaleString(),
-                horaRegistro: `${String(ahora.getHours()).padStart(2, "0")}:${String(ahora.getMinutes()).padStart(2, "0")}`
+                horaRegistro: horaExacta,
+                hora_registro: horaExacta
             };
 
-            const guardadoOk = await guardarMetadataEnServidor(nombreGenerado, usuarioIdx, idFila, datos);
-            if (!guardadoOk) {
+            const resultadoGuardado = await guardarMetadataEnServidor(nombreGenerado, usuarioIdx, idFila, datos);
+            if (!resultadoGuardado?.ok) {
                 alert("⚠ No se pudo guardar en MySQL. El documento se mantiene en tu cola para reintentar.");
                 return;
             }
 
+            const datosConId = {
+                ...datos,
+                id: resultadoGuardado.idMysql ?? datos.id ?? null
+            };
+
             if (typeof window.incrementarContadorSi === "function") {
                 await window.incrementarContadorSi(usuarioIdx, 1, corteTag);
+            } else if (typeof window.pedirJson === "function") {
+                await window.pedirJson("/api/usuarios/contador-si/sumar", {
+                    method: "POST",
+                    body: JSON.stringify({ usuario: usuarioIdx, cantidad: 1, idFila, corte: corteTag })
+                }).catch(() => null);
             } else {
-                await fetch(`${obtenerUrlBaseApiIdx()}/api/usuarios/contador-si/sumar`, {
+                const baseContador = typeof obtenerUrlBaseApiIdx === "function"
+                    ? String(obtenerUrlBaseApiIdx() || "").replace(/\/+$/, "")
+                    : "";
+                await fetch(`${baseContador}/api/usuarios/contador-si/sumar`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     credentials: "include",
@@ -239,13 +352,14 @@ function enlazarEnvioIndexacion() {
             }
 
             window.registrarTicketSiFila?.(idFila, usuarioIdx, nombreGenerado);
-            guardarRespaldoPdfEnDetalle([idFila, nombreGenerado, doc.nombre], pdfViajero, datos);
-            st?.acumularDocumentoEnLoteReporte?.(datos, nombreGenerado, corteTag);
+            guardarRespaldoPdfEnDetalle([idFila, nombreGenerado, doc.nombre], pdfViajero, datosConId);
+            st?.acumularDocumentoEnLoteReporte?.(datosConId, nombreGenerado, corteTag);
             await sincronizarContadorSiDesdeServidor(usuarioClave);
 
-            const contratos = [...(leerMemoriaIdx("contratos_indexados", []) || []), datos];
+            const contratos = [...(leerMemoriaIdx("contratos_indexados", []) || []), datosConId];
             guardarMemoriaIdx("contratos_indexados", contratos);
             window.__CONTRATOS_INDEXADOS__ = contratos;
+            emitirSincronizacionReporte(datosConId, resultadoGuardado.idMysql);
 
             const tiempos = [...(leerMemoriaIdx("control_tiempos", []) || [])];
             let hoy = tiempos.find((c) => c.fechaTurno?.includes(fechaLatam) && c.corte === corteTag);
@@ -275,7 +389,10 @@ function enlazarEnvioIndexacion() {
             vaciarCamposFormularioEstricto();
 
             if (estadoIdx.listaDeArchivos.length) {
-                estadoIdx.indiceDocumentoActivo = Math.max(0, Math.min(iReal !== -1 ? iReal : idxAct, estadoIdx.listaDeArchivos.length - 1));
+                estadoIdx.indiceDocumentoActivo = Math.max(
+                    0,
+                    Math.min(iReal !== -1 ? iReal : idxAct, estadoIdx.listaDeArchivos.length - 1)
+                );
                 const sig = estadoIdx.listaDeArchivos[estadoIdx.indiceDocumentoActivo];
                 st?.guardarDocumentoActivoEnCuarto?.(sig.nombre, usuarioClave);
                 actualizarListaDocumentos();

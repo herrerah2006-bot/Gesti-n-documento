@@ -20,12 +20,16 @@
         if (typeof obtenerUrlBaseBackend === "function") {
             return String(obtenerUrlBaseBackend() || "").replace(/\/+$/, "");
         }
-        if (window.CONFIG_API?.BACKEND_URL) {
-            return String(window.CONFIG_API.BACKEND_URL).replace(/\/+$/, "");
+        if (typeof window.URL_BACKEND === "string" && window.URL_BACKEND.trim()) {
+            return window.URL_BACKEND.trim().replace(/\/+$/, "");
         }
-        return ["localhost", "127.0.0.1"].includes(window.location.hostname)
-            ? "http://localhost:3000"
-            : "https://gesti-n-documento.onrender.com";
+        return "http://localhost:3000";
+    }
+
+    function construirUrlApiContadores(ruta) {
+        const baseUrl = obtenerUrlBaseApiContadores();
+        const rutaLimpia = ruta.startsWith("/") ? ruta : `/${ruta}`;
+        return `${baseUrl}${rutaLimpia}`;
     }
 
     function obtenerInstanciaSeguridad() {
@@ -128,11 +132,14 @@
         if (!usuario) return null;
 
         try {
-            const baseUrl = obtenerUrlBaseApiContadores();
-            const resp = await fetch(
-                `${baseUrl}/api/usuarios/contador-si?usuario=${encodeURIComponent(usuario)}`,
-                { method: "GET", credentials: "include", cache: "no-store" }
+            const url = construirUrlApiContadores(
+                `/api/usuarios/contador-si?usuario=${encodeURIComponent(usuario)}`
             );
+            const resp = await fetch(url, {
+                method: "GET",
+                credentials: "include",
+                cache: "no-store"
+            });
             if (!resp.ok) return null;
 
             const data = await resp.json().catch(() => null);
@@ -156,8 +163,8 @@
             : "/api/usuarios/contador-si/sumar";
 
         try {
-            const baseUrl = obtenerUrlBaseApiContadores();
-            const resp = await fetch(`${baseUrl}${endpoint}`, {
+            const url = construirUrlApiContadores(endpoint);
+            const resp = await fetch(url, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 credentials: "include",
@@ -380,14 +387,16 @@
         }
         const s = obtenerSesionActiva();
         const rol = s && (s.rol || s.role) ? String(s.rol || s.role).trim().toLowerCase() : "";
-        return ["administrador", "usuario", "lector"].includes(rol) ? rol : null;
+        const normalizado = rol === "admin" ? "administrador" : rol;
+        return ["administrador", "usuario", "lector"].includes(normalizado) ? normalizado : null;
     }
 
     function esAdminActual() {
         if (window.GestorPermisos && typeof window.GestorPermisos.esAdmin === "function") {
             return Boolean(window.GestorPermisos.esAdmin());
         }
-        return obtenerSesionRol() === "administrador";
+        const rol = obtenerSesionRol();
+        return rol === "administrador" || rol === "admin";
     }
 
     function registrarHistorialBorrado(tipo, detalle, datos) {

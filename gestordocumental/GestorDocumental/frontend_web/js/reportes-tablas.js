@@ -40,6 +40,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     let puedeGestionarFilas = false;
     let nombreMostrar = "";
     let modalesInicializados = false;
+    let refrescoEnCurso = null;
+    let emitiendoEventoInterno = false;
 
     function obtenerSesionSegura() {
         const seg = window.SeguridadCentral || window.seguridadCentral;
@@ -142,10 +144,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     function notificarCambioAControlTiempos(listaActual = registrosMysql) {
         try {
             window.__CONTRATOS_INDEXADOS__ = Array.isArray(listaActual) ? listaActual : [];
+            emitiendoEventoInterno = true;
             window.dispatchEvent(new CustomEvent("reportes_actualizados", {
-                detail: { registros: window.__CONTRATOS_INDEXADOS__ }
+                detail: { registros: window.__CONTRATOS_INDEXADOS__, origenInterno: true }
             }));
-        } catch {}
+        } finally {
+            emitiendoEventoInterno = false;
+        }
     }
 
     const escaparCelda = (v) => String(v ?? "")
@@ -154,9 +159,70 @@ document.addEventListener("DOMContentLoaded", async () => {
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
 
+    function formatearHoraLocal(valor) {
+        if (!valor) return "";
+        const str = String(valor).trim();
+        if (/^\d{2}:\d{2}(:\d{2})?$/.test(str)) return str;
+
+        const matchSql = str.match(/(?:T|\s)(\d{2}:\d{2}(?::\d{2})?)/);
+        if (matchSql && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(str)) {
+            return matchSql[1];
+        }
+
+        const fecha = new Date(str);
+        if (Number.isNaN(fecha.getTime())) return "";
+        return fecha.toLocaleTimeString("es-EC", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false
+        });
+    }
+
+    function resolverUrlPdfFila(item) {
+        if (!item) return "";
+        if (item.pdfDataUrl) return item.pdfDataUrl;
+        if (item.pdfUrl) return item.pdfUrl;
+        if (item.driveUrl && item.driveUrl !== "***") return item.driveUrl;
+        const idVal = extraerIdRegistro(item) ?? item.id;
+        if (idVal !== null && idVal !== undefined && String(idVal).trim() !== "") {
+            return `/api/reportes/${encodeURIComponent(idVal)}/pdf`;
+        }
+        return "";
+    }
+
     function normalizarRegistroMysql(r, matchLocal) {
-        return {
-            id: extraerIdRegistro(r),
+        const idResuelto = extraerIdRegistro(r);
+        const horaBackend =
+            r.horaRegistro ??
+            r.hora_registro ??
+            r.horaIndexacion ??
+            r.hora_indexacion ??
+            r.fechaCreacion ??
+            r.fecha_creacion ??
+            r.createdAt ??
+            r.created_at ??
+            "";
+        const pdfUrlResuelto =
+            r.pdfUrl ??
+            r.pdf_url ??
+            r.urlPdf ??
+            r.url_pdf ??
+            r.archivoUrl ??
+            r.archivo_url ??
+            matchLocal?.pdfUrl ??
+            "";
+        const pdfDataUrlResuelto =
+            r.pdfDataUrl ??
+            r.pdf_data_url ??
+            r.pdfBase64 ??
+            r.pdf_base64 ??
+            matchLocal?.pdfDataUrl ??
+            "";
+        const driveUrlResuelto = r.driveUrl ?? r.drive_url ?? matchLocal?.driveUrl ?? "";
+
+        const base = {
+            id: idResuelto,
             idUnicoFila: extraerIdUnicoFila(r) || extraerIdUnicoFila(matchLocal) || buscarIdEnSiPorFila(r),
             fechaProceso: r.fechaProceso ?? r.fecha_proceso ?? "",
             fechaContrato: r.fechaContrato ?? r.fecha_contrato ?? "",
@@ -167,14 +233,17 @@ document.addEventListener("DOMContentLoaded", async () => {
             nombreEmpresa: r.nombreEmpresa ?? r.nombre_empresa ?? "",
             codigoEmpresa: r.codigoEmpresa ?? r.codigo_empresa ?? "",
             areaEmpresa: r.areaEmpresa ?? r.area_empresa ?? "",
-            archivo: r.archivo ?? "",
+            archivo: r.archivo ?? matchLocal?.archivo ?? "",
             carpeta: r.carpeta ?? matchLocal?.carpeta ?? "",
-            pdfUrl: r.pdfUrl ?? r.pdf_url ?? r.urlPdf ?? r.url_pdf ?? matchLocal?.pdfUrl ?? "",
-            pdfDataUrl: r.pdfDataUrl ?? r.pdf_data_url ?? matchLocal?.pdfDataUrl ?? "",
-            driveUrl: r.driveUrl ?? r.drive_url ?? "",
-            horaRegistro: r.horaRegistro ?? r.hora_registro ?? matchLocal?.horaRegistro ?? "",
+            pdfUrl: pdfUrlResuelto,
+            pdfDataUrl: pdfDataUrlResuelto,
+            driveUrl: driveUrlResuelto,
+            horaRegistro: formatearHoraLocal(horaBackend) || formatearHoraLocal(matchLocal?.horaRegistro) || "",
             usuarioIndexo: r.usuarioIndexo ?? r.usuario_indexo ?? matchLocal?.usuarioIndexo ?? ""
         };
+
+        base.pdfUrl = base.pdfUrl || resolverUrlPdfFila(base);
+        return base;
     }
 
     function construirHtmlExcelReferencia(registros) {
@@ -236,8 +305,15 @@ document.addEventListener("DOMContentLoaded", async () => {
             ? window.__LOTE_REPORTES_PENDIENTES__
             : [];
         registrosMysql = registrosCrudosMysql.map((r) => {
-            const horaResuelta = exp.resolverHoraRegistro(r, loteLocal);
-            return { ...r, horaRegistro: horaResuelta, horaMinutos: exp.convertirHoraAMinutos(horaResuelta) };
+            const horaResuelta =
+                formatearHoraLocal(r.horaRegistro) ||
+                formatearHoraLocal(exp.resolverHoraRegistro(r, loteLocal)) ||
+                "";
+            return {
+                ...r,
+                horaRegistro: horaResuelta,
+                horaMinutos: horaResuelta ? exp.convertirHoraAMinutos(horaResuelta) : null
+            };
         });
     }
 
@@ -250,7 +326,21 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (estadoMysql) estadoMysql.textContent = "Consultando MySQL...";
         try {
             const lista = await listarClientes();
-            registrosCrudosMysql = lista.map((r) => normalizarRegistroMysql(r, buscarRespaldoLocalPorFila(r)));
+            const horasPrevias = new Map();
+            registrosCrudosMysql.forEach((prev) => {
+                const key = String(extraerIdRegistro(prev) ?? prev.idUnicoFila ?? prev.archivo ?? "");
+                if (key && prev.horaRegistro) horasPrevias.set(key, prev.horaRegistro);
+            });
+
+            registrosCrudosMysql = lista.map((r) => {
+                const normalizado = normalizarRegistroMysql(r, buscarRespaldoLocalPorFila(r));
+                const key = String(extraerIdRegistro(normalizado) ?? normalizado.idUnicoFila ?? normalizado.archivo ?? "");
+                if (!normalizado.horaRegistro && key && horasPrevias.has(key)) {
+                    normalizado.horaRegistro = horasPrevias.get(key);
+                }
+                return normalizado;
+            });
+
             enriquecerHorasRegistros();
             sincronizarConteoConIndexamiento(registrosMysql, nombreMostrar);
             notificarCambioAControlTiempos(registrosMysql);
@@ -269,6 +359,49 @@ document.addEventListener("DOMContentLoaded", async () => {
             }
         }
         renderizarTabla();
+    }
+
+    function programarRecargaInmediata(payloadSync = null) {
+        if (payloadSync && typeof payloadSync === "object") {
+            const candidato = normalizarRegistroMysql(payloadSync, buscarRespaldoLocalPorFila(payloadSync));
+            const idx = registrosCrudosMysql.findIndex((item) => {
+                const idA = extraerIdRegistro(item);
+                const idB = extraerIdRegistro(candidato);
+                return (idA !== null && idB !== null && String(idA) === String(idB)) ||
+                    Boolean(candidato.archivo && item.archivo && item.archivo === candidato.archivo);
+            });
+            if (idx !== -1) {
+                registrosCrudosMysql[idx] = normalizarRegistroMysql(
+                    { ...registrosCrudosMysql[idx], ...candidato },
+                    registrosCrudosMysql[idx]
+                );
+            } else if (candidato.id !== null || candidato.archivo) {
+                registrosCrudosMysql.unshift(candidato);
+            }
+            enriquecerHorasRegistros();
+            renderizarTabla();
+        }
+
+        if (refrescoEnCurso) return refrescoEnCurso;
+        refrescoEnCurso = cargarRegistrosDesdeMysql().finally(() => {
+            refrescoEnCurso = null;
+        });
+        return refrescoEnCurso;
+    }
+
+    function abrirFilaConPdfYDatos(item) {
+        const pdfSrc = resolverUrlPdfFila(item);
+        const payload = {
+            ...item,
+            pdfUrl: item.pdfUrl || pdfSrc
+        };
+
+        if (typeof window.abrirVisorPdfConRegistro === "function" && pdfSrc) {
+            window.abrirVisorPdfConRegistro(payload, pdfSrc);
+            return;
+        }
+
+        abrirEdicionIndividual(payload, puedeGestionarFilas);
     }
 
     function obtenerRegistrosFiltradosPorFecha(opciones = {}) {
@@ -317,7 +450,10 @@ document.addEventListener("DOMContentLoaded", async () => {
                 idUnicoFila: extraerIdUnicoFila(regForzado) || registrosCrudosMysql[idx].idUnicoFila,
                 nombreEmpresa: regForzado.nombreEmpresa ?? registrosCrudosMysql[idx].nombreEmpresa,
                 codigoEmpresa: regForzado.codigoEmpresa ?? registrosCrudosMysql[idx].codigoEmpresa,
-                areaEmpresa: regForzado.areaEmpresa ?? registrosCrudosMysql[idx].areaEmpresa
+                areaEmpresa: regForzado.areaEmpresa ?? registrosCrudosMysql[idx].areaEmpresa,
+                pdfUrl: regForzado.pdfUrl ?? registrosCrudosMysql[idx].pdfUrl,
+                pdfDataUrl: regForzado.pdfDataUrl ?? registrosCrudosMysql[idx].pdfDataUrl,
+                horaRegistro: formatearHoraLocal(regForzado.horaRegistro) || registrosCrudosMysql[idx].horaRegistro
             };
             enriquecerHorasRegistros();
             sincronizarConteoConIndexamiento(registrosMysql, nombreMostrar);
@@ -396,16 +532,21 @@ document.addEventListener("DOMContentLoaded", async () => {
         registrosFecha.forEach((item, idx) => {
             const idFila = extraerIdRegistro(item);
             const claveFila = String(idFila ?? `idx_${idx}`);
+            const horaTexto = item.horaRegistro && String(item.horaRegistro).trim()
+                ? String(item.horaRegistro).trim()
+                : "No registrada";
             const fila = document.createElement("tr");
             fila.className = "border-b border-gray-200 hover:bg-blue-50/60 text-center cursor-pointer transition-colors";
-            fila.title = `Hora: ${item.horaRegistro && String(item.horaRegistro).trim() ? String(item.horaRegistro).trim() : "No registrada"}`;
+            fila.dataset.idFila = String(item.idUnicoFila || idFila || "");
+            fila.dataset.horaRegistro = horaTexto;
+            fila.title = `Hora: ${horaTexto}`;
+
+            fila.addEventListener("click", (e) => {
+                if (e.target.closest("button, input, a, label")) return;
+                abrirFilaConPdfYDatos(item);
+            });
 
             if (puedeGestionarFilas) {
-                fila.addEventListener("click", (e) => {
-                    if (e.target.closest("button, input, a, label")) return;
-                    abrirEdicionIndividual(item, puedeGestionarFilas);
-                });
-
                 const tdSel = document.createElement("td");
                 tdSel.className = "p-2 border-r text-center";
                 const chk = document.createElement("input");
@@ -599,6 +740,41 @@ document.addEventListener("DOMContentLoaded", async () => {
         await cargarRegistrosDesdeMysql();
         correrLimpiezaSegura();
     };
+
+    window.addEventListener("documento:indexado", (ev) => {
+        programarRecargaInmediata(ev?.detail || null);
+    });
+    window.addEventListener("reportes_actualizados", (ev) => {
+        if (emitiendoEventoInterno || ev?.detail?.origenInterno) return;
+        if (Array.isArray(ev?.detail?.registros)) {
+            registrosCrudosMysql = ev.detail.registros.map((r) =>
+                normalizarRegistroMysql(r, buscarRespaldoLocalPorFila(r))
+            );
+            enriquecerHorasRegistros();
+            renderizarTabla();
+        }
+    });
+    window.addEventListener("storage", (e) => {
+        if (e.key === "docmanager_indexacion_sync" && e.newValue) {
+            let detalle = null;
+            try {
+                const parsed = JSON.parse(e.newValue);
+                detalle = parsed?.registro || parsed;
+            } catch {}
+            programarRecargaInmediata(detalle);
+        }
+    });
+
+    let canalSync = null;
+    if ("BroadcastChannel" in window) {
+        canalSync = new BroadcastChannel("docmanager_reportes_sync");
+        canalSync.onmessage = (ev) => {
+            if (ev?.data?.tipo === "indexado" || ev?.data?.tipo === "actualizado") {
+                programarRecargaInmediata(ev.data.registro || ev.data);
+            }
+        };
+        window.addEventListener("beforeunload", () => canalSync?.close(), { once: true });
+    }
 
     window.addEventListener("seguridad:sesion-actualizada", () => {
         aplicarEstadoPermisos();

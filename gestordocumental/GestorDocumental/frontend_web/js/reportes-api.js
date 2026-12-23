@@ -1,4 +1,6 @@
 window.ReportesApi = (() => {
+    const cacheHoras = new Map();
+
     function obtenerBaseUrl() {
         if (typeof window.obtenerUrlBaseBackend === "function") {
             const base = String(window.obtenerUrlBaseBackend() || "").trim().replace(/\/+$/, "");
@@ -69,14 +71,56 @@ window.ReportesApi = (() => {
         ).trim();
     }
 
+    function extraerHoraRegistro(r) {
+        if (!r || typeof r !== "object") return "";
+        return String(
+            r.horaRegistro ??
+            r.hora_registro ??
+            r.horaIndexacion ??
+            r.hora_indexacion ??
+            r.fechaCreacion ??
+            r.fecha_creacion ??
+            r.createdAt ??
+            r.created_at ??
+            ""
+        ).trim();
+    }
+
+    function guardarHoraEnCache(registro, hora) {
+        if (!registro || !hora) return;
+        const id = extraerIdRegistro(registro);
+        const archivo = String(registro.archivo || "").trim().toLowerCase();
+        if (id !== null) cacheHoras.set(`id:${id}`, hora);
+        if (archivo) cacheHoras.set(`arch:${archivo}`, hora);
+    }
+
+    function obtenerHoraDesdeCache(registro) {
+        if (!registro) return "";
+        const id = extraerIdRegistro(registro);
+        const archivo = String(registro.archivo || "").trim().toLowerCase();
+        if (id !== null && cacheHoras.has(`id:${id}`)) return cacheHoras.get(`id:${id}`);
+        if (archivo && cacheHoras.has(`arch:${archivo}`)) return cacheHoras.get(`arch:${archivo}`);
+        return "";
+    }
+
     async function listarClientes() {
         const baseUrl = obtenerBaseUrl();
         const resp = await fetch(`${baseUrl}/api/clientes?_ts=${Date.now()}`, construirOpcionesAuth("GET"));
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
-        return Array.isArray(data)
+        const lista = Array.isArray(data)
             ? data
             : (Array.isArray(data.data) ? data.data : (Array.isArray(data.registros) ? data.registros : []));
+
+        return lista.map((r) => {
+            const horaApi = extraerHoraRegistro(r);
+            if (horaApi) {
+                guardarHoraEnCache(r, horaApi);
+                return r;
+            }
+            const horaCache = obtenerHoraDesdeCache(r);
+            return horaCache ? { ...r, hora_registro: horaCache, horaRegistro: horaCache } : r;
+        });
     }
 
     async function actualizarCliente(idMysql, payload) {
@@ -90,6 +134,8 @@ window.ReportesApi = (() => {
         if (!resp.ok || data.status === "error") {
             throw new Error(data.mensaje || `HTTP ${resp.status}`);
         }
+        const horaPayload = extraerHoraRegistro(payload);
+        if (horaPayload) guardarHoraEnCache({ ...payload, id: idMysql }, horaPayload);
         return data;
     }
 
@@ -114,6 +160,11 @@ window.ReportesApi = (() => {
         if (!resp.ok || data.status === "error") {
             throw new Error(data.mensaje || `HTTP ${resp.status}`);
         }
+        const horaPayload = extraerHoraRegistro(payload);
+        if (horaPayload) {
+            const idCreado = extraerIdRegistro(data) ?? data?.data?.id ?? null;
+            guardarHoraEnCache({ ...payload, id: idCreado }, horaPayload);
+        }
         return data;
     }
 
@@ -121,6 +172,7 @@ window.ReportesApi = (() => {
         obtenerBaseUrl,
         extraerIdRegistro,
         extraerIdUnicoFila,
+        extraerHoraRegistro,
         listarClientes,
         actualizarCliente,
         eliminarCliente,

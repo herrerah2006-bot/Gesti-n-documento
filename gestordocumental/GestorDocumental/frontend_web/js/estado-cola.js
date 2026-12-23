@@ -39,11 +39,25 @@ function esDocumentoBloqueadoPorIndexacion(n) { const k = normNombre(n); return 
 function permitirDocumentoReimportado(n) { const k = normNombre(n); if (k) { estadoIdx.retirados.delete(k); estadoIdx.indexados.delete(k); } }
 const filtrarDocumentosNoRetirados = (docs) => Array.isArray(docs) ? docs.filter((d) => d?.nombre && !esDocumentoBloqueadoPorIndexacion(d.nombre)) : [];
 
-const obtenerUrlBaseApiIdx = () => (
-    typeof obtenerUrlBaseBackend === "function"
-        ? String(obtenerUrlBaseBackend() || "")
-        : window.CONFIG_API?.BACKEND_URL || (["localhost", "127.0.0.1"].includes(window.location.hostname) ? "http://localhost:3000" : "https://gesti-n-documento.onrender.com")
-).replace(/\/+$/, "");
+const obtenerUrlBaseApiIdx = () => {
+    if (typeof obtenerUrlBaseBackend === "function") {
+        return String(obtenerUrlBaseBackend() || "").replace(/\/+$/, "");
+    }
+    if (typeof window.URL_BACKEND === "string" && window.URL_BACKEND.trim()) {
+        return window.URL_BACKEND.trim().replace(/\/+$/, "");
+    }
+    if (["localhost", "127.0.0.1"].includes(window.location.hostname)) {
+        return "http://localhost:3000";
+    }
+    return "";
+};
+
+const construirUrlApiIdx = (ruta) => {
+    const base = obtenerUrlBaseApiIdx();
+    const limpia = ruta.startsWith("/") ? ruta : `/${ruta}`;
+    return `${base}${limpia}`;
+};
+
 const leerMemoriaIdx = (k, d = null) => (estadoIdx.almacenMemoria.has(k) ? estadoIdx.almacenMemoria.get(k) : d);
 const guardarMemoriaIdx = (k, v) => { estadoIdx.almacenMemoria.set(k, v); return true; };
 const borrarMemoriaIdx = (k) => estadoIdx.almacenMemoria.delete(k);
@@ -76,7 +90,8 @@ function obtenerRolValidoIdx() {
     const rolGestor = window.GestorPermisos?.obtenerRol?.();
     const ses = obtenerSesionActivaIdx();
     const rol = String(rolGestor || ses?.rol || ses?.role || "").trim().toLowerCase();
-    return ROLES_PERMITIDOS_IDX.has(rol) ? rol : "";
+    const normalizado = rol === "admin" ? "administrador" : rol;
+    return ROLES_PERMITIDOS_IDX.has(normalizado) ? normalizado : "";
 }
 
 function exigirSesionIdx({ redirigir = false } = {}) {
@@ -170,7 +185,7 @@ async function sincronizarEstadoConServidorAhora() {
     if (!exigirSesionIdx()) return null;
     try {
         estadoIdx.sincronizandoEstadoServidor = true;
-        const resp = await fetch(`${obtenerUrlBaseApiIdx()}/api/indexamiento/estado`, { method: "PUT", headers: { "Content-Type": "application/json" }, credentials: "include", body: JSON.stringify(construirPayloadEstadoServidor()) });
+        const resp = await fetch(construirUrlApiIdx("/api/indexamiento/estado"), { method: "PUT", headers: { "Content-Type": "application/json" }, credentials: "include", body: JSON.stringify(construirPayloadEstadoServidor()) });
         if (resp.status === 401 || resp.status === 403) return null;
         return resp.ok ? (await resp.json().catch(() => null))?.estado || null : null;
     } catch (_) { return null; } finally { estadoIdx.sincronizandoEstadoServidor = false; }
@@ -184,7 +199,7 @@ function programarSincronizacionEstadoServidor(delayMs = 450) {
 async function obtenerEstadoDesdeServidor() {
     if (!exigirSesionIdx()) return null;
     try {
-        const resp = await fetch(`${obtenerUrlBaseApiIdx()}/api/indexamiento/estado`, { method: "GET", credentials: "include" });
+        const resp = await fetch(construirUrlApiIdx("/api/indexamiento/estado"), { method: "GET", credentials: "include" });
         if (resp.status === 401 || resp.status === 403) return null;
         return resp.ok ? (await resp.json().catch(() => null))?.estado || null : null;
     } catch (_) { return null; }
@@ -192,7 +207,7 @@ async function obtenerEstadoDesdeServidor() {
 
 async function limpiarEstadoEnServidor() {
     clearTimeout(estadoIdx.timerSyncEstadoServidor); estadoIdx.timerSyncEstadoServidor = null;
-    try { return (await fetch(`${obtenerUrlBaseApiIdx()}/api/indexamiento/estado`, { method: "DELETE", credentials: "include" })).ok; } catch (_) { return false; }
+    try { return (await fetch(construirUrlApiIdx("/api/indexamiento/estado"), { method: "DELETE", credentials: "include" })).ok; } catch (_) { return false; }
 }
 
 function guardarContadorSiPorClave(_k, _v) {
@@ -223,10 +238,9 @@ async function sincronizarContadorSiDesdeServidor(usuarioClave = obtenerClaveUsu
     const objetivo = normalizarClaveActorSi(usuarioLimpio).toLowerCase();
     if (!objetivo) return null;
 
-    const baseUrl = obtenerUrlBaseApiIdx();
     try {
         const r = await fetch(
-            `${baseUrl}/api/usuarios/contador-si?usuario=${encodeURIComponent(usuarioLimpio)}`,
+            construirUrlApiIdx(`/api/usuarios/contador-si?usuario=${encodeURIComponent(usuarioLimpio)}`),
             { method: "GET", credentials: "include", cache: "no-store" }
         );
         if (r.status === 401 || r.status === 403 || !r.ok) return null;
@@ -251,7 +265,7 @@ async function aplicarRestaSiSoloAlDueno({ idFila = "", autorIndexador = "", can
 
     const desc = Math.max(1, parseInt(cantidad ?? 1, 10) || 1);
     try {
-        const resp = await fetch(`${obtenerUrlBaseApiIdx()}/api/usuarios/contador-si/restar`, {
+        const resp = await fetch(construirUrlApiIdx("/api/usuarios/contador-si/restar"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             credentials: "include",

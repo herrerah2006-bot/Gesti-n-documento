@@ -4,8 +4,6 @@ class BaseSistema {
     constructor(nombreModulo = "modulo") {
         this.nombreModulo = nombreModulo;
         this._almacenMemoria = new Map();
-        this._peticionesEnVuelo = new Map();
-        this._cacheRespuestas = new Map();
     }
 
     obtenerUrlBackend() {
@@ -44,94 +42,65 @@ class BaseSistema {
             ? ruta
             : `${base}${ruta.startsWith("/") ? "" : "/"}${ruta}`;
 
-        const metodo = String(opciones.method || "GET").toUpperCase();
-        const esFormData = typeof FormData !== "undefined" && opciones.body instanceof FormData;
-        const cacheMs = metodo === "GET" ? Number(opciones.cacheMs || 0) : 0;
-        const claveCache = `${metodo}:${url}`;
+        const controlador = new AbortController();
+        const timeoutMs = Math.max(1000, Number(opciones.timeoutMs) || BaseSistema.TIEMPO_ESPERA_MS);
+        const timer = setTimeout(() => controlador.abort(), timeoutMs);
 
-        if (cacheMs > 0) {
-            const cached = this._cacheRespuestas.get(claveCache);
-            if (cached && cached.expiraEn > Date.now()) {
-                return cached.resultado;
-            }
-        }
-
-        if (metodo === "GET" && this._peticionesEnVuelo.has(claveCache)) {
-            return this._peticionesEnVuelo.get(claveCache);
-        }
-
-        const ejecutar = async () => {
-            const controlador = new AbortController();
-            const externo = opciones.signal;
-            const onAbortExterno = () => controlador.abort();
-            if (externo) {
-                if (externo.aborted) controlador.abort();
-                else externo.addEventListener("abort", onAbortExterno, { once: true });
-            }
-
-            const timer = setTimeout(
-                () => controlador.abort(),
-                opciones.timeoutMs || BaseSistema.TIEMPO_ESPERA_MS
-            );
-
-            const headers = { ...(opciones.headers || {}) };
-            if (!esFormData && !headers["Content-Type"] && !headers["content-type"]) {
-                headers["Content-Type"] = "application/json";
-            }
-
-            const token = this.obtenerTokenSesion();
-            if (token && !headers.Authorization && !headers.authorization) {
-                headers.Authorization = `Bearer ${token}`;
-            }
-
-            try {
-                const resp = await fetch(url, {
-                    ...opciones,
-                    method: metodo,
-                    credentials: opciones.credentials || "include",
-                    signal: controlador.signal,
-                    headers
-                });
-                const data = await resp.json().catch(() => ({}));
-                const resultado = { ok: resp.ok, status: resp.status, data };
-
-                if (resp.ok && cacheMs > 0) {
-                    this._cacheRespuestas.set(claveCache, {
-                        expiraEn: Date.now() + cacheMs,
-                        resultado
-                    });
-                }
-                return resultado;
-            } catch (err) {
-                const esTimeout = err && err.name === "AbortError";
-                return {
-                    ok: false,
-                    status: 0,
-                    data: {
-                        mensaje: esTimeout
-                            ? "El servidor tardó demasiado en responder."
-                            : (err.message || "Error de conexión con el servidor.")
-                    }
-                };
-            } finally {
-                clearTimeout(timer);
-                if (externo) externo.removeEventListener("abort", onAbortExterno);
-            }
+        const headers = {
+            ...(opciones.headers || {})
         };
+        const esFormData = typeof FormData !== "undefined" && opciones.body instanceof FormData;
+        if (!esFormData && opciones.body !== undefined && !headers["Content-Type"]) {
+            headers["Content-Type"] = "application/json";
+        }
 
-        const promesa = ejecutar().finally(() => {
-            if (metodo === "GET") this._peticionesEnVuelo.delete(claveCache);
-        });
+        const token = this.obtenerTokenSesion();
+        if (token && !headers.Authorization) {
+            headers.Authorization = `Bearer ${token}`;
+        }
 
-        if (metodo === "GET") this._peticionesEnVuelo.set(claveCache, promesa);
-        return promesa;
-    }
+        const { timeoutMs: _timeoutMs, ...fetchOpciones } = opciones;
 
-    invalidarCacheApi(prefijo = "") {
-        for (const clave of this._cacheRespuestas.keys()) {
-            if (!prefijo || clave.includes(prefijo)) {
-                this._cacheRespuestas.delete(clave);
+        try {
+            const resp = await fetch(url, {
+                ...fetchOpciones,
+                credentials: opciones.credentials || "include",
+                signal: controlador.signal,
+                headers
+            });
+
+            const texto = await resp.text().catch(() => "");
+            let data = {};
+            if (texto) {
+                try {
+                    data = JSON.parse(texto);
+                } catch (_) {
+                    data = { mensaje: texto.slice(0, 200) };
+                }
             }
+
+            return {
+                ok: resp.ok,
+                status: resp.status,
+                noAutorizado: resp.status === 401 || resp.status === 403,
+                noEncontrado: resp.status === 404,
+                data
+            };
+        } catch (err) {
+            const esTimeout = err && err.name === "AbortError";
+            return {
+                ok: false,
+                status: 0,
+                noAutorizado: false,
+                noEncontrado: false,
+                data: {
+                    mensaje: esTimeout
+                        ? "El servidor tardó demasiado en responder."
+                        : (err?.message || "Error de conexión con el servidor.")
+                }
+            };
+        } finally {
+            clearTimeout(timer);
         }
     }
 
@@ -163,12 +132,12 @@ class BaseSistema {
     obtenerSesion() {
         const seg = window.seguridadCentral || window.SeguridadCentral;
         if (seg && typeof seg.tieneSesionValida === "function" && seg.tieneSesionValida()) {
-            return seg.sesionActual;
+            return seg.sesionActual || (typeof seg.obtenerSesion === "function" ? seg.obtenerSesion() : null);
         }
         if (seg && typeof seg.obtenerSesion === "function") {
             return seg.obtenerSesion();
         }
-        return window.__SESION_ACTIVA__ || null;
+        return window.sesionActivaServidor || window.__SESION_ACTIVA__ || null;
     }
 
     obtenerUsuarioActual(defecto = "") {
@@ -180,11 +149,14 @@ class BaseSistema {
     obtenerRolActual(defecto = "") {
         const sesion = this.obtenerSesion();
         const rol = sesion && (sesion.rol || sesion.role);
-        return rol && String(rol).trim() ? String(rol).trim().toLowerCase() : defecto;
+        if (!rol || !String(rol).trim()) return defecto;
+        const limpio = String(rol).trim().toLowerCase();
+        return limpio === "admin" ? "administrador" : limpio;
     }
 
     esAdmin() {
-        return this.obtenerRolActual("") === "administrador";
+        const rol = this.obtenerRolActual("");
+        return rol === "administrador" || rol === "admin";
     }
 
     sanitizarParte(valor) {

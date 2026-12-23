@@ -67,6 +67,14 @@ window.ReportesModales = (() => {
     let indiceColaEdicion = 0;
     let registroEnEdicion = null;
     let registroDetalleActual = null;
+    let blobUrlActivoEditor = null;
+
+    function liberarBlobEditor() {
+        if (blobUrlActivoEditor) {
+            try { URL.revokeObjectURL(blobUrlActivoEditor); } catch (_) {}
+            blobUrlActivoEditor = null;
+        }
+    }
 
     function extraerCuartoDeRegistro(reg) {
         if (!reg || typeof reg !== "object") return "";
@@ -113,10 +121,36 @@ window.ReportesModales = (() => {
         return detalle;
     }
 
-    function montarIframePdfSeguro(contenedor, urlPdf) {
+    function resolverUrlPdfConFallbackId(reg) {
+        const directa = resolverUrlPdfDeRegistro(reg);
+        if (directa && esUrlSeguraModal(directa)) return directa;
+        const idMysql = extraerIdRegistro(reg) ?? reg?.id;
+        if (idMysql !== null && idMysql !== undefined && String(idMysql).trim() !== "") {
+            return `/api/reportes/${encodeURIComponent(idMysql)}/pdf`;
+        }
+        return "";
+    }
+
+    async function montarIframePdfSeguro(contenedor, urlPdf) {
+        liberarBlobEditor();
         contenedor.innerHTML = "";
+        let srcFinal = urlPdf;
+
+        if (urlPdf.startsWith("/api/") || (urlPdf.startsWith("http") && !urlPdf.startsWith("blob:"))) {
+            try {
+                const resp = await fetch(urlPdf, { credentials: "include" });
+                if (resp.ok && (resp.headers.get("content-type") || "").includes("pdf")) {
+                    const blob = await resp.blob();
+                    if (blob.size > 0) {
+                        blobUrlActivoEditor = URL.createObjectURL(blob);
+                        srcFinal = blobUrlActivoEditor;
+                    }
+                }
+            } catch (_) {}
+        }
+
         const iframe = document.createElement("iframe");
-        iframe.src = urlPdf;
+        iframe.src = srcFinal;
         iframe.className = "w-full h-full border-0 rounded bg-white";
         contenedor.appendChild(iframe);
     }
@@ -132,8 +166,8 @@ window.ReportesModales = (() => {
         }
 
         try {
-            let urlPdf = resolverUrlPdfDeRegistro(reg);
-            const { nombres } = obtenerCandidatosBusqueda(reg);
+            let urlPdf = resolverUrlPdfConFallbackId(reg);
+            const { nombres } = obtenerCandidatosBusqueda(reg || {});
             if (!urlPdf && nombres.length > 0) {
                 urlPdf = await buscarPdfEnIndexedDbEstricto(nombres);
             }
@@ -142,12 +176,12 @@ window.ReportesModales = (() => {
                     reg.pdfUrl = urlPdf;
                     reg.pdfDataUrl = urlPdf;
                 }
-                montarIframePdfSeguro(visorPdf, urlPdf);
+                await montarIframePdfSeguro(visorPdf, urlPdf);
                 return urlPdf;
             }
-            renderizarVisorPdf(reg);
+            await renderizarVisorPdf(reg);
             if (btnRefrescar) {
-                alert(`⚠ No se encontró PDF respaldado para (${nombres.join(", ") || "este registro"}) en memoria ni en IndexedDB.`);
+                alert(`⚠ No se encontró PDF respaldado para (${nombres.join(", ") || "este registro"}) en servidor, memoria ni IndexedDB.`);
             }
             return "";
         } finally {
@@ -188,14 +222,14 @@ window.ReportesModales = (() => {
         return btn;
     }
 
-    function renderizarVisorPdf(reg) {
+    async function renderizarVisorPdf(reg) {
         const visorPdf = document.getElementById("visorPdfEdicion");
         if (!visorPdf) return;
         asegurarBotonRefrescarEnEditor();
 
-        const urlPdf = resolverUrlPdfDeRegistro(reg);
+        const urlPdf = resolverUrlPdfConFallbackId(reg);
         if (urlPdf && esUrlSeguraModal(urlPdf)) {
-            montarIframePdfSeguro(visorPdf, urlPdf);
+            await montarIframePdfSeguro(visorPdf, urlPdf);
         } else {
             const nombreArch = escaparHtmlModal(reg?.archivo || reg?.documentoOrigen || "Sin nombre");
             visorPdf.innerHTML = `
@@ -209,7 +243,7 @@ window.ReportesModales = (() => {
     }
 
     function cargarFormularioEdicion(item, textoCola = "", esUltimoDeCola = true) {
-        registroEnEdicion = item;
+        registroEnEdicion = { ...item };
         const modalEditar = document.getElementById("modalEditarReporte");
         const subtituloCola = document.getElementById("subtituloColaEdicion");
         const btnSubmitEditar = document.getElementById("btnSubmitEditarReporte");
@@ -223,7 +257,7 @@ window.ReportesModales = (() => {
         document.getElementById("editRepCliente").value = item.nombreCliente || "";
         document.getElementById("editRepObservaciones").value = item.observaciones || "";
 
-        renderizarVisorPdf(item);
+        renderizarVisorPdf(registroEnEdicion);
 
         if (textoCola) {
             subtituloCola.textContent = textoCola;
@@ -259,6 +293,7 @@ window.ReportesModales = (() => {
     }
 
     function cerrarEdicion() {
+        liberarBlobEditor();
         colaEdicion = [];
         indiceColaEdicion = 0;
         registroEnEdicion = null;
@@ -312,7 +347,9 @@ window.ReportesModales = (() => {
                         codigoEmpresa: matchApi.codigoEmpresa ?? matchApi.codigo_empresa ?? regForzado.codigoEmpresa,
                         areaEmpresa: matchApi.areaEmpresa ?? matchApi.area_empresa ?? regForzado.areaEmpresa,
                         usuarioIndexo: matchApi.usuarioIndexo ?? matchApi.usuario_indexo ?? regForzado.usuarioIndexo,
-                        horaRegistro: matchApi.horaRegistro ?? matchApi.hora_registro ?? regForzado.horaRegistro
+                        horaRegistro: matchApi.horaRegistro ?? matchApi.hora_registro ?? regForzado.horaRegistro,
+                        pdfUrl: matchApi.pdfUrl ?? matchApi.pdf_url ?? regForzado.pdfUrl,
+                        pdfDataUrl: matchApi.pdfDataUrl ?? matchApi.pdf_data_url ?? regForzado.pdfDataUrl
                     };
                 }
             } catch (_) {}
@@ -358,7 +395,7 @@ window.ReportesModales = (() => {
         const usuarioIndexo = reg.usuarioIndexo && String(reg.usuarioIndexo).trim() ? String(reg.usuarioIndexo).trim() : "No registrado";
         const horaMostrar = reg.horaRegistro && String(reg.horaRegistro).trim() ? String(reg.horaRegistro).trim() : "No registrada";
         const idFilaUnico = extraerIdUnicoFila(reg) || "No asignado";
-        const urlPdfRespaldo = resolverUrlPdfDeRegistro(reg);
+        const urlPdfRespaldo = resolverUrlPdfConFallbackId(reg);
         const enlaceSeguro = urlPdfRespaldo && esUrlSeguraModal(urlPdfRespaldo)
             ? `<a href="${escaparHtmlModal(urlPdfRespaldo)}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 underline font-medium">Abrir PDF</a>`
             : `<span class="text-slate-600 font-medium">Sin PDF adjunto (respaldo de registro)</span>`;
@@ -475,6 +512,10 @@ window.ReportesModales = (() => {
                             archivo: reg.archivo || "",
                             carpeta: reg.carpeta || "",
                             driveUrl: reg.driveUrl || "",
+                            pdfUrl: reg.pdfUrl || "",
+                            pdfDataUrl: reg.pdfDataUrl || "",
+                            horaRegistro: reg.horaRegistro || "",
+                            hora_registro: reg.horaRegistro || "",
                             usuarioIndexo: reg.usuarioIndexo || ""
                         });
                     }
