@@ -47,6 +47,40 @@ window.ReportesApi = (() => {
         return opciones;
     }
 
+    async function abrirSobreRespuestaApi(data) {
+        if (!data || typeof data !== "object" || data.enc !== true || !data.data || !data.iv || !data.tag) {
+            return data;
+        }
+
+        const cfg = window.DOC_RESPONSE_CONFIG || {};
+        const claveHex = String(cfg.keyHex || "").trim();
+        const semilla = String(cfg.secret || "docmanager_dev_key").trim();
+
+        let rawKeyBytes;
+        if (/^[0-9a-fA-F]{64}$/.test(claveHex)) {
+            rawKeyBytes = new Uint8Array(claveHex.match(/.{2}/g).map((h) => parseInt(h, 16)));
+        } else {
+            const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(semilla));
+            rawKeyBytes = new Uint8Array(digest);
+        }
+
+        const iv = Uint8Array.from(atob(data.iv), (c) => c.charCodeAt(0));
+        const tag = Uint8Array.from(atob(data.tag), (c) => c.charCodeAt(0));
+        const cipher = Uint8Array.from(atob(data.data), (c) => c.charCodeAt(0));
+        const combinado = new Uint8Array(cipher.length + tag.length);
+        combinado.set(cipher, 0);
+        combinado.set(tag, cipher.length);
+
+        const key = await crypto.subtle.importKey("raw", rawKeyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
+        const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, combinado);
+        return JSON.parse(new TextDecoder().decode(plain));
+    }
+
+    async function leerJsonSeguro(resp) {
+        const raw = await resp.json().catch(() => ({}));
+        return abrirSobreRespuestaApi(raw);
+    }
+
     function extraerIdRegistro(r) {
         if (!r || typeof r !== "object") return null;
         const candidato = r.id ?? r.ID ?? r.id_documento ?? r.idDocumento ?? r.id_cliente ?? r.idCliente ?? null;
@@ -107,7 +141,7 @@ window.ReportesApi = (() => {
         const baseUrl = obtenerBaseUrl();
         const resp = await fetch(`${baseUrl}/api/clientes?_ts=${Date.now()}`, construirOpcionesAuth("GET"));
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
+        const data = await leerJsonSeguro(resp);
         const lista = Array.isArray(data)
             ? data
             : (Array.isArray(data.data) ? data.data : (Array.isArray(data.registros) ? data.registros : []));
@@ -130,7 +164,7 @@ window.ReportesApi = (() => {
             `${baseUrl}/api/clientes/${idSeguro}`,
             construirOpcionesAuth("PUT", payload)
         );
-        const data = await resp.json().catch(() => ({}));
+        const data = await leerJsonSeguro(resp);
         if (!resp.ok || data.status === "error") {
             throw new Error(data.mensaje || `HTTP ${resp.status}`);
         }
@@ -143,7 +177,7 @@ window.ReportesApi = (() => {
         const baseUrl = obtenerBaseUrl();
         const idSeguro = encodeURIComponent(String(idMysql ?? "").trim());
         const resp = await fetch(`${baseUrl}/api/clientes/${idSeguro}`, construirOpcionesAuth("DELETE"));
-        const data = await resp.json().catch(() => ({}));
+        const data = await leerJsonSeguro(resp);
         if (!resp.ok || data.status === "error") {
             throw new Error(data.mensaje || `HTTP ${resp.status}`);
         }
@@ -156,7 +190,7 @@ window.ReportesApi = (() => {
             `${baseUrl}/api/clientes`,
             construirOpcionesAuth("POST", payload)
         );
-        const data = await resp.json().catch(() => ({}));
+        const data = await leerJsonSeguro(resp);
         if (!resp.ok || data.status === "error") {
             throw new Error(data.mensaje || `HTTP ${resp.status}`);
         }
@@ -170,6 +204,7 @@ window.ReportesApi = (() => {
 
     return {
         obtenerBaseUrl,
+        abrirSobreRespuestaApi,
         extraerIdRegistro,
         extraerIdUnicoFila,
         extraerHoraRegistro,
