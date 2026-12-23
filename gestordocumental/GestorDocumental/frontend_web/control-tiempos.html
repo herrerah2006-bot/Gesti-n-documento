@@ -3,14 +3,15 @@
 
 <head>
     <meta charset="UTF-8">
+    <script src="/vendor/purify.js"></script>
+    <script src="/js/cliente-seguro.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, private">
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>Centro de Gestión Documental - Control de Tiempos</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="icon" type="image/png"
-        href="https://media.licdn.com/dms/image/v2/D4D0BAQEOgR-gXG9TeQ/company-logo_200_200/B4DZ8oiBOpJwAE-/0/1783091434951/itsanet_logo?e=2147483647&v=beta&t=hipCuasSrAzDkMeKcAm6U2gelY2R337rw3pHmNZwNPM">
+    <link rel="stylesheet" href="public/css/tailwind.css">
+    <link rel="icon" href="data:,">
     <link rel="stylesheet" href="public/css/base-madre.css">
     <link rel="stylesheet" href="public/css/estilos.css">
     <link rel="stylesheet" href="public/css/buttons.css">
@@ -140,44 +141,7 @@
     <script src="js/nav.js"></script>
     <script src="js/control-tiempos.js"></script>
     <script src="js/vigilante-sistema.js"></script>
-    <script>
-        document.addEventListener("DOMContentLoaded", async () => {
-            const ROLES_OPERATIVOS = ["administrador", "usuario"];
-            const seg = window.seguridadCentral || window.SeguridadCentral;
-
-            const irALogin = () => {
-                if (seg && typeof seg.cerrarSesion === "function") {
-                    try { seg.cerrarSesion("sesion_no_valida_tiempos"); } catch (_) {}
-                }
-                if (seg && typeof seg.redirigirALogin === "function") {
-                    seg.redirigirALogin("login.html");
-                } else {
-                    window.location.replace("login.html");
-                }
-            };
-
-            if (!seg || typeof seg.exigirSesionORedirigir !== "function") {
-                irALogin();
-                return;
-            }
-
-            const ok = await seg.exigirSesionORedirigir("login.html");
-            if (!ok) return;
-
-            const sesion = typeof seg.obtenerSesion === "function" ? seg.obtenerSesion() : window.__SESION_ACTIVA__;
-            const rol = String(sesion?.rol || sesion?.role || "").trim().toLowerCase();
-            const usuario = String(sesion?.usuario || sesion?.user || sesion?.nombre || "").trim();
-
-            if (!sesion || !usuario || !ROLES_OPERATIVOS.includes(rol)) {
-                if (rol === "lector") {
-                    window.location.replace("busqueda.html");
-                    return;
-                }
-                irALogin();
-                return;
-            }
-        });
-    </script>
+    <script src="js/pagina-control-tiempos-1.js"></script>
 </body>
 
 </html>

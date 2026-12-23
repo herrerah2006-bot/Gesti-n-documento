@@ -1,57 +1,54 @@
-const crypto = require('crypto');
+'use strict';
+const crypto = require('node:crypto');
 const bcrypt = require('bcrypt');
-const { SESSION_SECRET, BCRYPT_ROUNDS } = require('../config/env');
-
-function esHashBcrypt(valor) {
-  return typeof valor === 'string' && /^\$2[aby]\$\d{2}\$/.test(valor);
+const { TOTP } = require('otpauth');
+const { SESSION_SECRET, TOTP: keys, ES_PRODUCCION } = require('../config/env');
+const randomToken = () => crypto.randomBytes(32).toString('base64url');
+const digest = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const csrf = (s) =>
+  crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update('csrf:' + s)
+    .digest('base64url');
+function passwordOK(s) {
+  return (
+    typeof s === 'string' &&
+    [...s.trim()].length >= 15 &&
+    Buffer.byteLength(s) <= 72 &&
+    !s.includes('\0') &&
+    new Set(s.toLowerCase()).size >= 5
+  );
 }
-
-async function hashearClaveParaBase(claveTextoPlano) {
-  return bcrypt.hash(String(claveTextoPlano), BCRYPT_ROUNDS);
+async function hashearClaveParaBase(s) {
+  if (!passwordOK(s)) throw Object.assign(new Error('Contraseña no válida'), { status: 400 });
+  return bcrypt.hash(s, 12);
 }
-
-async function verificarClaveContraBase(claveIngresada, claveGuardada) {
-  if (!claveIngresada || !claveGuardada) return false;
-  const guardadaStr = String(claveGuardada);
-  if (esHashBcrypt(guardadaStr)) {
-    return bcrypt.compare(String(claveIngresada), guardadaStr);
-  }
-  return String(claveIngresada) === guardadaStr;
+const dummy = bcrypt.hashSync(randomToken(), 12);
+async function verificarClaveContraBase(s, h) {
+  const valid =
+    typeof s === 'string' &&
+    s.length > 0 &&
+    Buffer.byteLength(s) <= 72 &&
+    typeof h === 'string' &&
+    /^\$2[ab]\$\d\d\$[./A-Za-z0-9]{53}$/.test(h);
+  return (await bcrypt.compare(valid ? s : '', valid ? h : dummy)) && valid;
 }
-
-function firmarTokenSesion(payload) {
-  const dataB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const firma = crypto.createHmac('sha256', SESSION_SECRET).update(dataB64).digest('base64url');
-  return `${dataB64}.${firma}`;
+function segundoFactor(user, code) {
+  const id = user.usuario_cedula;
+  if (user.rol !== 'administrador') return null;
+  if (!Object.hasOwn(keys, id)) return ES_PRODUCCION ? false : null;
+  if (typeof code !== 'string' || !/^\d{6}$/.test(code)) return false;
+  const totp = new TOTP({ secret: keys[id] });
+  const timestamp = Date.now();
+  const delta = totp.validate({ token: code, timestamp, window: 1 });
+  return delta === null ? false : Math.floor(timestamp / 30000) + delta;
 }
-
-function verificarTokenSesion(token) {
-  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
-  const [dataB64, firma] = token.split('.');
-  if (!dataB64 || !firma) return null;
-
-  const firmaEsperada = crypto.createHmac('sha256', SESSION_SECRET).update(dataB64).digest('base64url');
-  const bufFirma = Buffer.from(firma);
-  const bufEsperada = Buffer.from(firmaEsperada);
-  if (bufFirma.length !== bufEsperada.length || !crypto.timingSafeEqual(bufFirma, bufEsperada)) {
-    return null;
-  }
-
-  try {
-    const payload = JSON.parse(Buffer.from(dataB64, 'base64url').toString('utf8'));
-    if (!payload || !payload.exp || Date.now() > Number(payload.exp)) {
-      return null;
-    }
-    return payload;
-  } catch (_) {
-    return null;
-  }
-}
-
 module.exports = {
-  esHashBcrypt,
+  randomToken,
+  digest,
+  csrf,
+  passwordOK,
   hashearClaveParaBase,
   verificarClaveContraBase,
-  firmarTokenSesion,
-  verificarTokenSesion,
+  segundoFactor,
 };
