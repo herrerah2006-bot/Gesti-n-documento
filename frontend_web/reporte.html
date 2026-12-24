@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="es" data-auth-checking="1">
+
+<head>
+    <meta charset="UTF-8">
+    <script src="/vendor/purify.js"></script>
+    <script src="/js/cliente-seguro.js"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, private">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+    <title>Centro de Gestión Documental - Reporte Diario</title>
+
+    <style>
+        html[data-auth-checking="1"] body {
+            display: none !important;
+        }
+    </style>
+
+    <link rel="stylesheet" href="public/css/tailwind.css">
+    <link rel="icon" href="data:,">
+
+    <link rel="stylesheet" href="public/css/base-madre.css">
+    <link rel="stylesheet" href="public/css/estilos.css">
+    <link rel="stylesheet" href="public/css/buttons.css">
+    <link rel="stylesheet" href="public/css/reportes.css">
+</head>
+
+<body class="bg-gray-100 h-screen flex flex-col overflow-hidden text-xs">
+
+    <header class="bg-slate-800 text-white h-10 flex items-center justify-between px-6">
+        <div class="flex space-x-6">
+            <span class="font-bold text-white border-b-2 border-indigo-400 pb-0.5 cursor-pointer">Contratos</span>
+        </div>
+        <div class="flex items-center space-x-3">
+            <span id="headerUsuarioTexto" class="text-gray-300 text-[11px]">Verificando...</span>
+            <span id="headerRolBadge"
+                class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-gray-200">...</span>
+            <div id="headerInicialAvatar"
+                class="w-6 h-6 bg-indigo-600 rounded-full flex items-center justify-center font-bold text-xs">•</div>
+        </div>
+    </header>
+
+    <div class="bg-white border-b border-gray-300 px-6 py-1.5 flex items-center justify-between text-[11px]">
+        <div id="avisoRolReporte" class="text-gray-500"></div>
+        <div class="flex space-x-2 items-center justify-end">
+            <a href="inicio.html" class="boton-estandar cursor-pointer inline-block text-center no-underline">Regresar a
+                Indexamiento</a>
+        </div>
+    </div>
+
+    <div class="flex-1 flex overflow-hidden">
+
+        <aside class="flex bg-white border-r border-gray-300 overflow-y-auto gd-scroll-suave" id="nav-container">
+        </aside>
+
+        <main class="gd-vista-main">
+            <div class="gd-vista-header">
+                <h2 class="text-base font-bold text-slate-800">Reporte Diario (MySQL)</h2>
+                <div class="flex flex-wrap gap-2">
+                    <button id="btnEditarSeleccionadas" type="button"
+                        class="hidden bg-indigo-600 text-white px-3 py-1 rounded text-xs hover:bg-indigo-500 cursor-pointer">
+                        Editar seleccionadas (<span id="contadorSeleccionadas">0</span>)
+                    </button>
+                    <button id="btnExportarExcel" type="button"
+                        class="bg-emerald-700 text-white px-3 py-1 rounded text-xs hover:bg-emerald-600 cursor-pointer">Generar
+                        Excel Reporte Diario</button>
+                    <button id="btnHistorialReporte" type="button"
+                        class="hidden bg-amber-600 text-white px-3 py-1 rounded text-xs hover:bg-amber-500 cursor-pointer">
+                        Historial de Borrados
+                    </button>
+                    <button id="btnLimpiarRegistros" type="button"
+                        class="hidden bg-red-600 text-white px-3 py-1 rounded text-xs hover:bg-red-500 cursor-pointer">🗑
+                        Limpiar Registros</button>
+                </div>
+            </div>
+
+            <div id="bannerReglaCortes"
+                class="mb-3 px-3 py-2 rounded border border-slate-300 bg-slate-50 text-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div>
+                    <span class="font-bold">Regla de Cortes:</span>
+                    <span id="textoReglaCortes">Cargando regla del día...</span>
+                </div>
+                <label id="wrapUnirCortes20"
+                    class="inline-flex items-center gap-1.5 font-semibold text-amber-900 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded cursor-pointer">
+                    <input type="checkbox" id="chkUnirCortesDia20" class="cursor-pointer">
+                    <span>Unir cortes en Excel (Día 20 a fin de mes)</span>
+                </label>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4 text-xs">
+                <div class="flex flex-wrap items-center gap-4">
+                    <div class="flex items-center space-x-2">
+                        <label for="fechaFiltro" class="font-medium text-gray-700">Fecha De Procesamiento:</label>
+                        <input type="date" id="fechaFiltro" class="px-2 py-1 border border-gray-300 rounded bg-white">
+                    </div>
+
+                    <div
+                        class="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded">
+                        <span class="font-semibold text-slate-700">Buscar por hora:</span>
+                        <label for="horaDesde" class="text-gray-700">Desde</label>
+                        <input type="time" id="horaDesde" step="60"
+                            class="px-1.5 py-0.5 border border-gray-300 rounded bg-white text-xs">
+                        <label for="horaHasta" class="text-gray-700">Hasta</label>
+                        <input type="time" id="horaHasta" step="60"
+                            class="px-1.5 py-0.5 border border-gray-300 rounded bg-white text-xs">
+                        <button id="btnLimpiarHoras" type="button"
+                            class="px-2 py-0.5 bg-slate-200 text-slate-700 rounded text-[11px] hover:bg-slate-300 cursor-pointer">
+                            Limpiar horas
+                        </button>
+                    </div>
+                </div>
+                <span id="estadoCargaMysql" class="text-[11px] text-slate-500"></span>
+            </div>
+
+            <div class="gd-tabla-wrap gd-scroll-suave reporte-tabla-scroll">
+                <table class="gd-tabla">
+                    <thead>
+                        <tr>
+                            <th id="thSeleccionReporte" class="text-center hidden w-8">
+                                <input type="checkbox" id="chkSeleccionarTodas" title="Seleccionar todas">
+                            </th>
+                            <th>Fecha de Proceso</th>
+                            <th>Fecha de Contrato</th>
+                            <th>No. de Distribuidor</th>
+                            <th>No. de Folio</th>
+                            <th>Cliente</th>
+                            <th>Observaciones</th>
+                            <th>Nombre Empresa</th>
+                            <th>Área Empresa</th>
+                            <th>Carpeta</th>
+                            <th>Archivo</th>
+                            <th id="thAccionesReporte" class="text-center">Acciones</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tablaReportesBody">
+                        <tr class="border-b border-gray-200 hover:bg-gray-50">
+                            <td colspan="12" class="p-4 text-center text-gray-500">Cargando registros desde MySQL...
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </main>
+
+    </div>
+
+    <div id="modalDetalleRegistro"
+        class="fixed inset-0 bg-black/50 hidden items-center justify-center z-50 px-4 reporte-modal-backdrop">
+        <div class="bg-white p-5 rounded-lg shadow-xl w-full max-w-lg border border-gray-200 text-xs">
+            <div class="flex items-center justify-between border-b pb-2 mb-3">
+                <h3 class="font-bold text-slate-800 text-sm">Detalle del Registro</h3>
+                <button id="btnCerrarDetalleRegistro" type="button"
+                    class="text-gray-400 hover:text-gray-700 cursor-pointer">✕</button>
+            </div>
+            <div id="contenidoDetalleRegistro" class="space-y-2 text-slate-700"></div>
+            <div class="flex justify-end pt-3 mt-4 border-t">
+                <button id="btnAceptarDetalleRegistro" type="button"
+                    class="px-3 py-1 bg-slate-800 text-white rounded hover:bg-slate-700 cursor-pointer">Cerrar</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="modalEditarReporte"
+        class="fixed inset-0 bg-black/50 hidden items-center justify-center z-50 px-4 reporte-modal-backdrop">
+        <div
+            class="bg-white rounded-lg shadow-xl w-full max-w-6xl h-[85vh] border border-gray-200 text-xs flex flex-col overflow-hidden">
+            <div class="flex items-center justify-between border-b px-5 py-3 bg-slate-800 text-white">
+                <div>
+                    <h3 id="tituloModalEditarReporte" class="font-bold text-sm">Editar Registro en MySQL</h3>
+                    <p id="subtituloColaEdicion" class="text-[11px] text-indigo-200 font-medium hidden"></p>
+                </div>
+                <button id="btnCerrarEditarReporte" type="button"
+                    class="text-slate-300 hover:text-white cursor-pointer">✕</button>
+            </div>
+
+            <div class="flex-1 grid grid-cols-1 md:grid-cols-2 min-h-0">
+                <div class="border-r border-gray-200 bg-slate-100 flex flex-col min-h-0">
+                    <div
+                        class="px-3 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-200/70 border-b border-gray-200">
+                        Documento PDF
+                    </div>
+                    <div id="visorPdfEdicion" class="flex-1 min-h-0 p-2 overflow-auto"></div>
+                </div>
+
+                <form id="formEditarReporte" class="p-5 overflow-y-auto space-y-2.5 bg-white">
+                    <input type="hidden" id="editIdMysql">
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block font-medium text-gray-700 mb-0.5">Fecha Proceso</label>
+                            <input type="text" id="editRepFechaProceso" class="w-full px-2 py-1 border rounded">
+                        </div>
+                        <div>
+                            <label class="block font-medium text-gray-700 mb-0.5">Fecha Contrato</label>
+                            <input type="text" id="editRepFechaContrato" class="w-full px-2 py-1 border rounded">
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block font-medium text-gray-700 mb-0.5">No. Distribuidor</label>
+                            <input type="text" id="editRepDistribuidor" class="w-full px-2 py-1 border rounded">
+                        </div>
+                        <div>
+                            <label class="block font-medium text-gray-700 mb-0.5">No. Folio / Contrato</label>
+                            <input type="text" id="editRepFolio" class="w-full px-2 py-1 border rounded">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block font-medium text-gray-700 mb-0.5">Cliente</label>
+                        <input type="text" id="editRepCliente" class="w-full px-2 py-1 border rounded">
+                    </div>
+                    <div>
+                        <label class="block font-medium text-gray-700 mb-0.5">Observaciones</label>
+                        <textarea id="editRepObservaciones" rows="2" class="w-full px-2 py-1 border rounded"></textarea>
+                    </div>
+                    <div class="flex justify-end gap-2 pt-3 border-t">
+                        <button id="btnCancelarEditarReporte" type="button"
+                            class="px-3 py-1 border rounded text-gray-700 hover:bg-gray-100 cursor-pointer">Cancelar</button>
+                        <button id="btnSubmitEditarReporte" type="submit"
+                            class="px-3 py-1 bg-indigo-600 text-white rounded font-semibold hover:bg-indigo-500 cursor-pointer">Guardar
+                            Cambios</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div id="modalHistorialReporte"
+        class="fixed inset-0 bg-black/50 hidden items-center justify-center z-50 px-4 reporte-modal-backdrop">
+        <div
+            class="bg-white p-5 rounded-lg shadow-xl w-full max-w-2xl border border-gray-200 text-xs max-h-[80vh] flex flex-col">
+            <div class="flex items-center justify-between border-b pb-2 mb-3">
+                <h3 class="font-bold text-slate-800 text-sm">Historial de Borrados (Reportes)</h3>
+                <button id="btnCerrarHistorialReporte" type="button"
+                    class="text-gray-400 hover:text-gray-700 cursor-pointer">✕</button>
+            </div>
+            <div id="listaHistorialReporte" class="overflow-y-auto flex-1 space-y-2 pr-1 gd-scroll-suave"></div>
+        </div>
+    </div>
+
+    <script src="js/seguridad-central.js"></script>
+    <script src="js/nav.js"></script>
+    <script src="js/reportes-exportacion.js"></script>
+    <script src="js/reportes-api.js"></script>
+    <script src="js/reportes-respaldos.js"></script>
+    <script src="js/reportes-modales.js"></script>
+    <script src="js/limpieza.segura.js"></script>
+    <script src="js/reportes-tablas.js"></script>
+    <script src="js/historial-borrados.js"></script>
+
+    <script src="js/pagina-reporte-1.js"></script>
+</body>
+
+</html>
