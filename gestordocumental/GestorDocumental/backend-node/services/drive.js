@@ -3,10 +3,10 @@ const { google } = require('googleapis');
 const { conTimeout } = require('../config/db');
 
 let clienteDriveCache = null;
-let cacheSubcarpetas = { ids: null, expiraEn: 0 };
+
 let activosDrive = 0;
 const colaDrive = [];
-const MAX_CONCURRENCIA_DRIVE = Number(process.env.DRIVE_CONCURRENCY || 3);
+const MAX_CONCURRENCIA_DRIVE = Math.min(8, Math.max(1, Number(process.env.DRIVE_CONCURRENCY) || 3));
 
 function ejecutarConLimiteDrive(fn) {
   return new Promise((resolve, reject) => {
@@ -26,6 +26,7 @@ function ejecutarConLimiteDrive(fn) {
     if (activosDrive < MAX_CONCURRENCIA_DRIVE) {
       tarea();
     } else {
+      if (colaDrive.length >= 40) return reject(Object.assign(new Error(), { status: 503 }));
       colaDrive.push(tarea);
     }
   });
@@ -37,6 +38,7 @@ function crearClienteDrive() {
 
   if (process.env.GOOGLE_CREDENTIALS_JSON) {
     const credentials = JSON.parse(String(process.env.GOOGLE_CREDENTIALS_JSON).trim());
+    if (credentials.type !== 'service_account') throw Object.assign(new Error(), { status: 503 });
     if (typeof credentials.private_key === 'string') {
       credentials.private_key = credentials.private_key.replace(/\\n/g, '\n');
     }
@@ -47,8 +49,9 @@ function crearClienteDrive() {
 
   const keyFile = process.env.GOOGLE_APPLICATION_CREDENTIALS
     ? path.resolve(process.env.GOOGLE_APPLICATION_CREDENTIALS)
-    : path.join(__dirname, '../service-account.json');
+    : null;
 
+  if (!keyFile) throw Object.assign(new Error(), { status: 503 });
   const auth = new google.auth.GoogleAuth({ keyFile, scopes });
   clienteDriveCache = google.drive({ version: 'v3', auth });
   return clienteDriveCache;
@@ -70,48 +73,14 @@ async function listarTodosLosArchivosDrive(drive, q, fields) {
           includeItemsFromAllDrives: true,
         }),
         15000,
-        'Timeout al consultar Google Drive.'
+        'Timeout al consultar Google Drive.',
       );
       if (Array.isArray(resp.data?.files)) todos.push(...resp.data.files);
       pageToken = resp.data?.nextPageToken || undefined;
+      if (todos.length > 5000) throw Object.assign(new Error('Divide la carpeta'), { status: 413 });
     } while (pageToken);
     return todos;
   });
 }
 
-async function obtenerCarpetasPermitidas(drive, carpetaRaiz) {
-  const ahora = Date.now();
-  if (cacheSubcarpetas.ids && ahora < cacheSubcarpetas.expiraEn) {
-    return cacheSubcarpetas.ids;
-  }
-  const escapada = carpetaRaiz.replace(/'/g, "\\'");
-  const subcarpetas = await listarTodosLosArchivosDrive(
-    drive,
-    `'${escapada}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
-    'files(id)'
-  );
-  const ids = new Set([carpetaRaiz, ...subcarpetas.map((c) => c.id)].filter(Boolean));
-  cacheSubcarpetas = { ids, expiraEn: ahora + 30000 };
-  return ids;
-}
-
-function normalizarArchivosDrive(rawFiles) {
-  return (rawFiles || []).map((f) => {
-    if (f.mimeType === 'application/vnd.google-apps.shortcut' && f.shortcutDetails?.targetId) {
-      return {
-        id: f.shortcutDetails.targetId,
-        name: f.name,
-        mimeType: f.shortcutDetails.targetMimeType || 'application/pdf',
-      };
-    }
-    return { id: f.id, name: f.name, mimeType: f.mimeType };
-  });
-}
-
-module.exports = {
-  crearClienteDrive,
-  ejecutarConLimiteDrive,
-  listarTodosLosArchivosDrive,
-  obtenerCarpetasPermitidas,
-  normalizarArchivosDrive,
-};
+module.exports = { crearClienteDrive, ejecutarConLimiteDrive, listarTodosLosArchivosDrive };

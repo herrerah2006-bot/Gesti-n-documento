@@ -15,5 +15,3 @@ node_modules/
 proxy-dist/
 target/
 .DS_Store
-
-.vercel

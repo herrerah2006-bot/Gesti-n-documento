@@ -1,30 +1,54 @@
+'use strict';
+const { required, ES_PRODUCCION } = require('./env');
+const fs = require('node:fs');
 const mysql = require('mysql2/promise');
-
-const usarSsl =
-  process.env.DB_SSL === 'true' ||
-  Boolean(process.env.DB_HOST && process.env.DB_HOST.includes('aivencloud.com'));
-
+const host = required('DB_HOST');
+const usarSsl = process.env.DB_SSL !== 'false';
+if (!usarSsl && (ES_PRODUCCION || !['localhost', '127.0.0.1'].includes(host)))
+  throw new Error('TLS obligatorio para MySQL');
+if (usarSsl && require('node:net').isIP(host)) throw new Error('Usa el nombre DNS del certificado de MySQL');
+const ca = process.env.DB_CA_FILE
+  ? fs.readFileSync(process.env.DB_CA_FILE)
+  : process.env.DB_CA_PEM?.replace(/\\n/g, '\n');
 const pool = mysql.createPool({
-  host: process.env.DB_HOST || 'mysql-3d88aef6-herrerah2006-afc9.j.aivencloud.com',
-  port: Number(process.env.DB_PORT || 16809),
-  user: process.env.DB_USER || 'avnadmin',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'defaultdb',
+  host,
+  port: Number(process.env.DB_PORT || 3306),
+  user: required('DB_USER'),
+  password: required('DB_PASSWORD'),
+  database: required('DB_NAME'),
+  charset: 'utf8mb4',
+  dateStrings: true,
   waitForConnections: true,
-  connectionLimit: Number(process.env.DB_POOL_LIMIT || 8),
-  queueLimit: Number(process.env.DB_QUEUE_LIMIT || 40),
-  connectTimeout: 15000,
+  connectionLimit: 10,
+  queueLimit: 40,
+  connectTimeout: 10000,
   enableKeepAlive: true,
-  keepAliveInitialDelay: 10000,
-  ssl: usarSsl ? { rejectUnauthorized: false } : undefined,
+  multipleStatements: false,
+  ssl: usarSsl
+    ? { rejectUnauthorized: true, verifyIdentity: true, minVersion: 'TLSv1.2', ...(ca ? { ca } : {}) }
+    : undefined,
 });
-
-function conTimeout(promesa, ms, mensajeError = 'La operación tardó demasiado tiempo.') {
-  let timer;
-  const timeoutPromesa = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(mensajeError)), ms);
-  });
-  return Promise.race([promesa, timeoutPromesa]).finally(() => clearTimeout(timer));
+async function transaction(fn) {
+  const db = await pool.getConnection();
+  try {
+    await db.beginTransaction();
+    const result = await fn(db);
+    await db.commit();
+    return result;
+  } catch (e) {
+    await db.rollback().catch(() => db.destroy());
+    throw e;
+  } finally {
+    db.release();
+  }
 }
-
-module.exports = { pool, usarSsl, conTimeout };
+function conTimeout(p, ms, msg = 'Tiempo agotado') {
+  let t;
+  return Promise.race([
+    p,
+    new Promise((_, reject) => {
+      t = setTimeout(() => reject(new Error(msg)), ms);
+    }),
+  ]).finally(() => clearTimeout(t));
+}
+module.exports = { pool, usarSsl, transaction, conTimeout };

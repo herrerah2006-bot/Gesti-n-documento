@@ -1,31 +1,5 @@
-const dns = require('dns').promises;
 const { conTimeout } = require('../config/db');
-const {
-  MAILJET_API_KEY,
-  MAILJET_SECRET_KEY,
-  MAILJET_FROM_EMAIL,
-  MAILJET_FROM_NAME,
-} = require('../config/env');
-
-async function verificarCorreoExistente(correo) {
-  const email = String(correo || '').trim().toLowerCase();
-  const formatoValido = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
-  if (!formatoValido) {
-    return { existe: false, motivo: 'Formato de correo inválido.' };
-  }
-
-  const dominio = email.split('@')[1];
-  try {
-    const mxRecords = await conTimeout(dns.resolveMx(dominio), 2500, 'Timeout al consultar DNS MX.');
-    if (!mxRecords || !mxRecords.length) {
-      return { existe: false, motivo: `El dominio "${dominio}" no tiene registros MX.` };
-    }
-  } catch {
-    return { existe: false, motivo: `No se pudo verificar el dominio "${dominio}" a tiempo.` };
-  }
-
-  return { existe: true };
-}
+const { MAILJET_API_KEY, MAILJET_SECRET_KEY, MAILJET_FROM_EMAIL, MAILJET_FROM_NAME } = require('../config/env');
 
 async function enviarCorreo(para, asunto, texto) {
   if (!MAILJET_API_KEY || !MAILJET_SECRET_KEY) {
@@ -39,6 +13,8 @@ async function enviarCorreo(para, asunto, texto) {
     const resp = await conTimeout(
       fetch('https://api.mailjet.com/v3.1/send', {
         method: 'POST',
+        signal: AbortSignal.timeout(12000),
+        redirect: 'error',
         headers: {
           Authorization: authHeader,
           'Content-Type': 'application/json',
@@ -58,27 +34,23 @@ async function enviarCorreo(para, asunto, texto) {
         }),
       }),
       20000,
-      'Tiempo de espera agotado al contactar Mailjet.'
+      'Tiempo de espera agotado al contactar Mailjet.',
     );
 
     const data = await resp.json().catch(() => ({}));
     const mensajeEstado = data?.Messages?.[0]?.Status;
 
     if (resp.ok && mensajeEstado === 'success') {
-      console.log(`✔ [MAILJET] Correo enviado a ${para} | Asunto: "${asunto}"`);
       return { ok: true };
     }
 
-    const motivo =
-      data?.Messages?.[0]?.Errors?.[0]?.ErrorMessage ||
-      data?.ErrorMessage ||
-      `HTTP ${resp.status}`;
-    console.error(`❌ [MAILJET] Error enviando a ${para}:`, motivo);
+    const motivo = data?.Messages?.[0]?.Errors?.[0]?.ErrorMessage || data?.ErrorMessage || `HTTP ${resp.status}`;
+    console.error('No se pudo enviar la notificación.');
     return { ok: false, motivo };
   } catch (err) {
-    console.error(`❌ [MAILJET] Error de red enviando a ${para}:`, err.message);
+    console.error('No se pudo enviar la notificación.');
     return { ok: false, motivo: err.message };
   }
 }
 
-module.exports = { verificarCorreoExistente, enviarCorreo };
+module.exports = { enviarCorreo };

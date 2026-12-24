@@ -1,122 +1,99 @@
-const crypto = require('crypto');
 const express = require('express');
-const { conTimeout } = require('../config/db');
-const { CARPETA_DRIVE_POR_DEFECTO, censurarValor } = require('../config/env');
-const {
-  crearClienteDrive,
-  ejecutarConLimiteDrive,
-  listarTodosLosArchivosDrive,
-  obtenerCarpetasPermitidas,
-  normalizarArchivosDrive,
-} = require('../services/drive');
-const { exigirSesionEnBase, exigirRol } = require('../middleware/seguridad');
-
-function crearDriveRouter() {
-  const router = express.Router();
-
-  function exigirCarpeta(res) {
-    if (!CARPETA_DRIVE_POR_DEFECTO) {
-      res.status(500).json({ status: 'error', carpeta: censurarValor(), mensaje: 'Falta configurar DRIVE_FOLDER_ID en el servidor.' });
-      return false;
-    }
-    return true;
-  }
-
-  router.get('/listar', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (_req, res) => {
-    if (!exigirCarpeta(res)) return;
-    try {
-      const drive = crearClienteDrive();
-      const folderId = CARPETA_DRIVE_POR_DEFECTO.replace(/'/g, "\\'");
-      const raw = await listarTodosLosArchivosDrive(drive, `'${folderId}' in parents and trashed = false`, 'files(id, name, mimeType, shortcutDetails)');
-      return res.status(200).json({ status: 'success', carpeta: censurarValor(), files: normalizarArchivosDrive(raw) });
-    } catch (err) {
-      console.error('❌ [GET /api/drive/listar]', err.message);
-      return res.status(500).json({ status: 'error', carpeta: censurarValor(), mensaje: 'No se pudieron listar los elementos de Google Drive.' });
-    }
-  });
-
-  router.get('/pdfs', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (_req, res) => {
-    if (!exigirCarpeta(res)) return;
-    try {
-      const drive = crearClienteDrive();
-      const folderId = CARPETA_DRIVE_POR_DEFECTO.replace(/'/g, "\\'");
-      const raw = await listarTodosLosArchivosDrive(drive, `'${folderId}' in parents and trashed = false`, 'files(id, name, mimeType, shortcutDetails)');
-      const files = normalizarArchivosDrive(raw).filter((f) => f.mimeType !== 'application/vnd.google-apps.folder');
-      return res.status(200).json({ status: 'success', carpeta: censurarValor(), files });
-    } catch (err) {
-      console.error('❌ [GET /api/drive/pdfs]', err.message);
-      return res.status(500).json({ status: 'error', mensaje: 'No se pudieron obtener los PDFs.' });
-    }
-  });
-
-  router.get('/archivo/:id', exigirSesionEnBase, exigirRol(['administrador', 'usuario']), async (req, res) => {
-    if (!exigirCarpeta(res)) return;
-    const fileId = String(req.params?.id || '').trim();
-    if (!fileId) return res.status(400).json({ status: 'error', mensaje: 'Falta el ID del archivo.' });
-
-    try {
-      const drive = crearClienteDrive();
-      const meta = await ejecutarConLimiteDrive(() =>
-        conTimeout(drive.files.get({ fileId, fields: 'id, mimeType, parents, shortcutDetails', supportsAllDrives: true }), 12000)
-      );
-
-      const esShortcut = meta.data?.mimeType === 'application/vnd.google-apps.shortcut';
-      const idDescarga = esShortcut && meta.data?.shortcutDetails?.targetId
-        ? String(meta.data.shortcutDetails.targetId).trim()
-        : fileId;
-
-      const metaObjetivo = idDescarga !== fileId
-        ? await ejecutarConLimiteDrive(() =>
-            conTimeout(drive.files.get({ fileId: idDescarga, fields: 'id, mimeType, parents', supportsAllDrives: true }), 12000)
-          )
-        : meta;
-
-      const padres = [
-        ...(Array.isArray(meta.data?.parents) ? meta.data.parents : []),
-        ...(Array.isArray(metaObjetivo.data?.parents) ? metaObjetivo.data.parents : []),
-      ];
-
-      const permitidas = await obtenerCarpetasPermitidas(drive, CARPETA_DRIVE_POR_DEFECTO);
-      if (CARPETA_DRIVE_POR_DEFECTO) {
-        permitidas.add(CARPETA_DRIVE_POR_DEFECTO);
-      }
-
-      const autorizado = padres.length === 0
-        ? true
-        : padres.some((p) => permitidas.has(p));
-
-      if (!autorizado) {
-        return res.status(403).json({ status: 'error', mensaje: 'Archivo fuera de la carpeta autorizada.' });
-      }
-
-      const mimeEfectivo = esShortcut
-        ? (meta.data?.shortcutDetails?.targetMimeType || metaObjetivo.data?.mimeType)
-        : meta.data?.mimeType;
-
-      if (mimeEfectivo !== 'application/pdf') {
-        return res.status(415).json({ status: 'error', mensaje: 'Solo se permite transmitir archivos PDF.' });
-      }
-
-      const streamResp = await ejecutarConLimiteDrive(() =>
-        conTimeout(drive.files.get({ fileId: idDescarga, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' }), 15000)
-      );
-
-      const nombreSeguro = `documento_${crypto.randomBytes(3).toString('hex')}.pdf`;
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `inline; filename="${nombreSeguro}"`);
-
-      streamResp.data.on('error', (streamErr) => {
-        console.error('❌ [GET /api/drive/archivo] Error en stream:', streamErr.message);
-        if (!res.headersSent) res.status(500).json({ status: 'error', mensaje: 'Error al transmitir el PDF.' });
-      });
-      streamResp.data.pipe(res);
-    } catch (err) {
-      console.error('❌ [GET /api/drive/archivo]', err.message);
-      return res.status(500).json({ status: 'error', mensaje: 'No se pudo descargar el archivo PDF.' });
-    }
-  });
-
-  return router;
+const { CARPETA_DRIVE_POR_DEFECTO: root } = require('../config/env');
+const { crearClienteDrive, ejecutarConLimiteDrive, listarTodosLosArchivosDrive } = require('../services/drive');
+const { exigirSesionEnBase, exigirRol, limitar } = require('../middleware/seguridad');
+const { registrarAuditoria } = require('../services/auditoria');
+const { exigir, leerPDF, max } = require('../services/archivos');
+const folder = 'application/vnd.google-apps.folder';
+const pdf = 'application/pdf';
+const shortcut = 'application/vnd.google-apps.shortcut';
+const valid = (id) => typeof id === 'string' && /^[\w-]{1,160}$/.test(id);
+async function metadata(drive, id) {
+  exigir(valid(id));
+  const { data } = await drive.files.get(
+    { fileId: id, fields: 'id,mimeType,parents,trashed,size,shortcutDetails', supportsAllDrives: true },
+    { timeout: 12000 },
+  );
+  exigir(data?.id === id && data.trashed === false && data.parents?.length === 1, 403);
+  return data;
 }
-
-module.exports = crearDriveRouter;
+async function carpeta(drive, id) {
+  if (id === root) return;
+  const f = await metadata(drive, id);
+  exigir(f.mimeType === folder && f.parents[0] === root, 403);
+}
+async function autorizar(drive, id) {
+  let f = await metadata(drive, id);
+  await carpeta(drive, f.parents[0]);
+  if (f.mimeType === shortcut) {
+    f = await metadata(drive, f.shortcutDetails?.targetId);
+    await carpeta(drive, f.parents[0]);
+  }
+  exigir(f.mimeType === pdf, 415);
+  exigir(Number(f.size) > 0 && Number(f.size) <= max, 413);
+  return f.id;
+}
+module.exports = function () {
+  const r = express.Router();
+  r.use(
+    exigirSesionEnBase,
+    exigirRol(['administrador', 'usuario']),
+    limitar('drive', 240, (q) => q.sesion.uid),
+  );
+  r.use((req, res, next) => {
+    exigir(valid(root), 503);
+    next();
+  });
+  r.get(['/listar', '/pdfs'], async (req, res) => {
+    const drive = crearClienteDrive();
+    const id = req.query.folder || root;
+    await ejecutarConLimiteDrive(() => carpeta(drive, id));
+    const list = await listarTodosLosArchivosDrive(
+      drive,
+      "'" + id + "' in parents and trashed=false",
+      'files(id,name,mimeType,shortcutDetails)',
+    );
+    const files = [];
+    for (const item of list) {
+      if (item.mimeType === pdf || (id === root && req.path === '/listar' && item.mimeType === folder))
+        files.push({ id: item.id, name: item.name, mimeType: item.mimeType });
+      if (item.mimeType === shortcut && item.shortcutDetails?.targetMimeType === pdf) {
+        try {
+          await ejecutarConLimiteDrive(() => autorizar(drive, item.id));
+          files.push({ id: item.id, name: item.name, mimeType: pdf });
+        } catch {
+          await registrarAuditoria(req, 'DRIVE_ENLACE_OMITIDO', item.id);
+        }
+      }
+    }
+    await registrarAuditoria(req, 'DRIVE_LISTAR', id);
+    res.json({ status: 'success', files });
+  });
+  r.get('/archivo/:id', async (req, res) => {
+    const drive = crearClienteDrive();
+    try {
+      const result = await ejecutarConLimiteDrive(async () => {
+        const id = await autorizar(drive, req.params.id);
+        const { data } = await drive.files.get(
+          { fileId: id, alt: 'media', supportsAllDrives: true },
+          { responseType: 'stream', timeout: 20000 },
+        );
+        return { id, buf: await leerPDF(data) };
+      });
+      await registrarAuditoria(req, 'DRIVE_DESCARGA', result.id);
+      res
+        .set({
+          'Content-Disposition': 'inline; filename="documento.pdf"',
+          'X-Frame-Options': 'SAMEORIGIN',
+          'Content-Security-Policy': "frame-ancestors 'self'",
+        })
+        .type('application/pdf')
+        .send(result.buf);
+    } catch (e) {
+      await registrarAuditoria(req, 'DRIVE_RECHAZO');
+      throw e;
+    }
+  });
+  return r;
+};
+module.exports.autorizar = autorizar;
