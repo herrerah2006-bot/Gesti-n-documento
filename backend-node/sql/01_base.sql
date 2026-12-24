@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS documentos (
  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,no_folio VARCHAR(180), fecha_proceso VARCHAR(45),
  fecha_contrato VARCHAR(45),distribuidor_id VARCHAR(180),cliente_id VARCHAR(255),observaciones TEXT,
  nombre_empresa VARCHAR(255),codigo_empresa VARCHAR(180),area_empresa VARCHAR(180),archivo TEXT,
- drive_url TEXT, usuario_indexo VARCHAR(80) NOT NULL, INDEX propietario(usuario_indexo,id)
+ drive_url TEXT, fecha_creacion DATETIME NULL DEFAULT CURRENT_TIMESTAMP, usuario_indexo VARCHAR(80) NOT NULL, INDEX propietario(usuario_indexo,id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS control_tiempos (
  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, fecha_turno VARCHAR(128) NOT NULL UNIQUE,

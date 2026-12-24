@@ -9,6 +9,11 @@ async function migrate() {
       .filter(Boolean))
       await pool.query(stmt);
   }
+  // Nunca asignar la fecha de migración a documentos históricos.
+  const [fecha] = await pool.query("SHOW COLUMNS FROM documentos WHERE Field='fecha_creacion'");
+  if (!fecha.length) {
+    await pool.query('ALTER TABLE documentos ADD COLUMN fecha_creacion DATETIME NULL DEFAULT NULL');
+  }
   const [indices] = await pool.query('SHOW INDEX FROM usuarios WHERE Non_unique=0');
   const keys = indices.filter((row) => indices.filter((k) => k.Key_name === row.Key_name).length === 1);
   if (!['usuario_cedula', 'correo'].every((col) => keys.some((k) => k.Column_name === col)))

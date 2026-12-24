@@ -9,6 +9,12 @@ async function estado(db, sid) {
   const [[r]] = await db.execute('SELECT datos FROM gd_cola WHERE sid=? AND vence>UTC_TIMESTAMP()', [sid]);
   return r ? JSON.parse(r.datos) : { cola: [], documentoActivo: '', borrador: {}, actualizadoEn: Date.now() };
 }
+// mysql2 usa dateStrings y conserva la hora de la sesión SQL.
+function horaRegistro(fecha) {
+  const partes = String(fecha || '').trim().match(/(?:^|[T\s])(\d{2}:\d{2})(:\d{2})?(?:[.Z+\s-]|$)/);
+  return partes ? partes[1] + (partes[2] || ':00') : '';
+}
+
 function crearDocumentosRouter() {
   const router = express.Router();
   router.get(
@@ -80,8 +86,8 @@ function crearDocumentosRouter() {
 
     try {
       const sql = esAdmin
-        ? `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id, observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, usuario_indexo FROM documentos ORDER BY id DESC LIMIT ?`
-        : `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id, observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, usuario_indexo FROM documentos WHERE usuario_indexo = ? ORDER BY id DESC LIMIT ?`;
+        ? `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id, observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, usuario_indexo, fecha_creacion FROM documentos ORDER BY id DESC LIMIT ?`
+        : `SELECT id, no_folio, fecha_proceso, fecha_contrato, distribuidor_id, cliente_id, observaciones, nombre_empresa, codigo_empresa, area_empresa, archivo, usuario_indexo, fecha_creacion FROM documentos WHERE usuario_indexo = ? ORDER BY id DESC LIMIT ?`;
       const [rows] = await conTimeout(
         pool.query(sql, esAdmin ? [limiteFinal] : [req.sesion.usuario, limiteFinal]),
         15000,
@@ -109,6 +115,10 @@ function crearDocumentosRouter() {
           pdfUrl: pdfs.has(Number(r.id)) ? '/api/reportes/' + r.id + '/pdf' : '',
           usuarioIndexo: r.usuario_indexo || '',
           usuario_indexo: r.usuario_indexo || '',
+          fecha_creacion: r.fecha_creacion || null,
+          fechaCreacion: r.fecha_creacion || null,
+          hora_registro: horaRegistro(r.fecha_creacion),
+          horaRegistro: horaRegistro(r.fecha_creacion),
         })),
       );
     } catch (err) {
@@ -147,8 +157,8 @@ function crearDocumentosRouter() {
   }
   router.post('/clientes', ...operar, async (req, res) => {
     const b = req.body || {};
-    const owner =
-      req.sesion.rol === 'administrador' && b.usuarioIndexo ? String(b.usuarioIndexo).trim() : req.sesion.usuario;
+    const solicitado = String(b.usuarioIndexo || b.usuario_indexo || '').trim();
+    const owner = req.sesion.rol === 'administrador' && solicitado ? solicitado : req.sesion.usuario;
     const data = campos(b);
     const sid = req.sesion.sid;
     const key = b.idUnicoFila ? require('../services/tokens').digest(String(b.idUnicoFila)) : null;
@@ -162,7 +172,7 @@ function crearDocumentosRouter() {
       const [[row]] = await db.execute('SELECT usuario_cedula FROM usuarios WHERE usuario_cedula=?', [owner]);
       exigir(row);
       const [result] = await db.execute(
-        'INSERT INTO documentos(no_folio,fecha_proceso,fecha_contrato,distribuidor_id,cliente_id,observaciones,nombre_empresa,codigo_empresa,area_empresa,archivo,drive_url,usuario_indexo) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO documentos(no_folio,fecha_proceso,fecha_contrato,distribuidor_id,cliente_id,observaciones,nombre_empresa,codigo_empresa,area_empresa,archivo,drive_url,usuario_indexo,fecha_creacion) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)',
         [...data, '', row.usuario_cedula],
       );
       const contador_si = await ajustarContadorSiUsuario(db, row.usuario_cedula, 1);

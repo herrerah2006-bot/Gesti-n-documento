@@ -31,6 +31,8 @@ async function main() {
     tables.every((n) => rows.some((r) => r.nombre === n)),
     'Tablas de aplicación y seguridad con InnoDB',
   );
+  const [fecha] = await pool.query("SHOW COLUMNS FROM documentos WHERE Field='fecha_creacion'");
+  check(fecha.length === 1, 'Fecha de creación disponible para reportes');
   const [admins] = await pool.execute(
     "SELECT usuario_cedula FROM usuarios WHERE rol='administrador' AND activo=1",
   );

@@ -4,3 +4,5 @@
 
 backend-node/service-account.json
 *service-account*.json
+
+.vercel

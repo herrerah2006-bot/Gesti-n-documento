@@ -129,6 +129,10 @@ test('Separación por propietario, control de lectura y contador', async () => {
   assert.equal(r.contador_si, 1);
   const entries = await api(op, 'GET', '/api/clientes');
   assert.equal(entries[0].usuarioIndexo, user);
+  assert.match(entries[0].horaRegistro, /^\d{2}:\d{2}:\d{2}$/);
+  assert.equal(entries[0].hora_registro, entries[0].horaRegistro);
+  assert.equal(entries[0].fechaCreacion, entries[0].fecha_creacion);
+  assert.equal(entries[0].fechaCreacion.slice(11, 19), entries[0].horaRegistro);
   assert.deepEqual(await api(reader, 'GET', '/api/clientes'), []);
   await api(reader, 'GET', '/api/control-tiempos', null, 403);
   await api(reader, 'GET', '/inicio.html', null, 303);
