@@ -15,5 +15,8 @@ node_modules/
 proxy-dist/
 target/
 .DS_Store
+<<<<<<< HEAD
 
 .vercel
+=======
+>>>>>>> origin/seguridad/gestor-documental-v2

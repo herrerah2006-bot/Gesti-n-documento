@@ -1,337 +1,227 @@
-const crypto = require('crypto');
 const express = require('express');
-const { pool, conTimeout } = require('../config/db');
-const {
-  FRONTEND_URL,
-  CORREO_ADMIN_DESTINO,
-  MAX_ADMINISTRADORES,
-  TTL_SOLICITUD_MS,
-  ROLES_VALIDOS,
-  censurarValor,
-  normalizarEntero,
-} = require('../config/env');
-const { esHashBcrypt, hashearClaveParaBase } = require('../services/tokens');
-const { verificarCorreoExistente, enviarCorreo } = require('../services/correo');
+const { pool, transaction } = require('../config/db');
+const { FRONTEND_URL, CORREO_ADMIN_DESTINO, ROLES_VALIDOS, ES_PRODUCCION, TOTP } = require('../config/env');
+const { randomToken, digest, hashearClaveParaBase, passwordOK } = require('../services/tokens');
 const { registrarAuditoria } = require('../services/auditoria');
-const {
-  SOLICITUDES_PENDIENTES,
-  INTENTOS_ACTIVACION,
-  limpiarSolicitudesVencidas,
-  invalidarCacheSesionUsuario,
-  exigirSesionEnBase,
-  exigirRol,
-  controlarRateLimitRegistro,
-  controlarRateLimitActivacion,
-  registrarFalloActivacion,
-} = require('../middleware/seguridad');
-
-function generarContrasenaSistema() {
-  return 'Sys#' + crypto.randomBytes(4).toString('hex');
-}
-
-function generarUsuarioDesdeCorreo(correo) {
-  const parteLocal = String(correo || '').split('@')[0] || 'usuario';
-  const limpio = parteLocal.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 30);
-  return limpio || `user_${crypto.randomBytes(2).toString('hex')}`;
-}
-
-async function resolverUsuarioUnico(correo) {
-  const base = generarUsuarioDesdeCorreo(correo);
-  let candidato = base;
-  for (let i = 0; i < 20; i++) {
-    const [rows] = await conTimeout(
-      pool.query('SELECT 1 FROM usuarios WHERE LOWER(usuario_cedula) = LOWER(?) LIMIT 1', [candidato]),
-      10000,
-      'Timeout al verificar disponibilidad de usuario.'
-    );
-    if (!rows.length) return candidato;
-    candidato = `${base.slice(0, 25)}${Math.floor(10 + Math.random() * 89)}`;
-  }
-  return `${base.slice(0, 22)}_${crypto.randomBytes(2).toString('hex')}`;
-}
-
-function crearUsuariosRouter() {
+const { exigirSesionEnBase, exigirRol, limitar } = require('../middleware/seguridad');
+const mail = require('../services/correo');
+const validId = (s) => typeof s === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(s);
+const validEmail = (s) => s.length <= 254 && /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(s);
+const error = (res, mensaje = 'Datos no válidos.', status = 400) =>
+  res.status(status).json({ status: 'error', mensaje });
+const admin = [exigirSesionEnBase, exigirRol(['administrador'])];
+const pending = { status: 'pending', mensaje: 'Si procede, enviaremos la solicitud al administrador.' };
+module.exports = function () {
   const router = express.Router();
-
   router.get('/usuarios/contador-si', exigirSesionEnBase, async (req, res) => {
-    const solicitado = String(req.query?.usuario || '').trim();
-    const esAdmin = String(req.sesion?.rol || '').toLowerCase() === 'administrador';
-    const objetivo = esAdmin && solicitado ? solicitado : String(req.sesion?.usuario || '').trim();
-    if (!objetivo) return res.status(400).json({ status: 'error', mensaje: 'Usuario no especificado.' });
-
-    try {
-      const [rows] = await conTimeout(
-        pool.query('SELECT usuario_cedula, COALESCE(contador_si, 0) AS contador_si FROM usuarios WHERE usuario_cedula = ? LIMIT 1', [objetivo]),
-        10000,
-        'Timeout al consultar contador_si en MySQL.'
-      );
-      if (!rows.length) return res.status(404).json({ status: 'error', mensaje: 'Usuario no encontrado.' });
-      const valor = Math.max(0, normalizarEntero(rows[0].contador_si, 0));
-      return res.status(200).json({ status: 'success', usuario_cedula: String(rows[0].usuario_cedula || '').trim(), contador_si: valor, contadorSi: valor });
-    } catch (err) {
-      console.error('❌ [GET /api/usuarios/contador-si] Error:', err);
-      return res.status(500).json({ status: 'error', mensaje: 'Error al consultar contador_si en MySQL.' });
-    }
+    const user = req.sesion.usuario;
+    const [[r]] = await pool.execute('SELECT COALESCE(contador_si,0) AS n FROM usuarios WHERE usuario_cedula=?', [
+      user,
+    ]);
+    if (!r) return error(res, 'Usuario no encontrado.', 404);
+    res.json({ status: 'success', usuario_cedula: user, contador_si: r.n, contadorSi: r.n });
   });
-
   router.get('/usuarios', exigirSesionEnBase, async (req, res) => {
-    const esAdmin = String(req.sesion.rol || '').toLowerCase() === 'administrador';
-    try {
-      const sql = esAdmin
-        ? 'SELECT id, usuario_cedula, rol, activo, debe_cambiar_clave, COALESCE(contador_si, 0) AS contador_si, fecha_creacion FROM usuarios ORDER BY id ASC LIMIT 200'
-        : 'SELECT id, usuario_cedula, rol, activo, debe_cambiar_clave, COALESCE(contador_si, 0) AS contador_si, fecha_creacion FROM usuarios WHERE usuario_cedula = ? LIMIT 1';
-      const params = esAdmin ? [] : [req.sesion.usuario];
-      const [rows] = await conTimeout(pool.query(sql, params), 12000, 'Timeout al consultar usuarios en MySQL.');
-
-      return res.status(200).json(
-        rows.map((fila) => ({
-          id: Number(fila.id),
-          usuario_cedula: String(fila.usuario_cedula || '').trim(),
-          correo: censurarValor(),
-          contrasena: censurarValor(),
-          rol: String(fila.rol || '').trim().toLowerCase(),
-          activo: Number(fila.activo),
-          debe_cambiar_clave: Number(fila.debe_cambiar_clave),
-          contador_si: Math.max(0, normalizarEntero(fila.contador_si, 0)),
-          fecha_creacion: fila.fecha_creacion,
-        }))
+    const all = req.sesion.rol === 'administrador';
+    const [rows] = await pool.execute(
+      'SELECT id,usuario_cedula,rol,activo,debe_cambiar_clave,contador_si,fecha_creacion FROM usuarios ' +
+        (all ? 'ORDER BY id LIMIT 200' : 'WHERE id=?'),
+      all ? [] : [req.sesion.uid],
+    );
+    res.json(rows);
+  });
+  async function guardar(req, res) {
+    const edit = req.method === 'PUT';
+    const id = Number(req.params.id);
+    const b = req.body || {};
+    const user = String(b.usuario_cedula || b.usuario || '').trim();
+    const pw = b.contrasena ?? b.clave ?? '';
+    const rol = b.rol || 'usuario';
+    const activo = Number(b.activo ?? 1);
+    if (
+      !validId(user) ||
+      !ROLES_VALIDOS.has(rol) ||
+      ![0, 1].includes(activo) ||
+      (edit && !Number.isSafeInteger(id))
+    )
+      return error(res);
+    if ((!edit || pw !== '') && !passwordOK(pw))
+      return error(
+        res,
+        'Usa una clave de al menos 15 caracteres, con al menos cinco diferentes, y como máximo 72 bytes.',
       );
-    } catch (err) {
-      console.error('❌ [GET /api/usuarios] Error:', err);
-      return res.status(500).json({ status: 'error', mensaje: 'Error o lentitud al consultar usuario en MySQL.' });
-    }
-  });
-
-  router.post('/usuarios', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
-    const usuarioCedula = String(req.body?.usuario_cedula || req.body?.usuario || '').trim();
-    const correo = String(req.body?.correo || '').trim().toLowerCase();
-    const contrasena = String(req.body?.contrasena || req.body?.clave || '').trim();
-    const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
-    const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
-
-    if (!usuarioCedula || !contrasena || !ROLES_VALIDOS.has(rol)) {
-      return res.status(400).json({ status: 'error', mensaje: 'Faltan usuario_cedula, contrasena o rol válido.' });
-    }
-
-    try {
-      const correoFinal = correo || `${usuarioCedula.toLowerCase().replace(/\s+/g, '')}@gestor.local`;
-      const hashClave = await hashearClaveParaBase(contrasena);
-      const [result] = await conTimeout(
-        pool.query(
-          'INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave, contador_si) VALUES (?, ?, ?, ?, ?, 0, 0)',
-          [usuarioCedula, correoFinal, hashClave, rol, activo]
-        ),
-        12000,
-        'Timeout al crear usuario en MySQL.'
+    if (rol === 'administrador' && ES_PRODUCCION && !Object.hasOwn(TOTP, user))
+      return error(res, 'Configura primero el segundo factor de esta cuenta.');
+    if (rol === 'administrador' && activo) {
+      const [[n]] = await pool.execute(
+        "SELECT COUNT(*) AS total FROM usuarios WHERE rol='administrador' AND activo=1 AND id<>?",
+        [edit ? id : 0],
       );
-      invalidarCacheSesionUsuario(usuarioCedula);
-      await registrarAuditoria(req, 'USUARIO_CREAR', usuarioCedula, `rol=${rol}`);
-      return res.status(201).json({ status: 'success', id: result.insertId, usuario_cedula: usuarioCedula, correo: censurarValor(), contrasena: censurarValor(), rol, activo, contador_si: 0 });
-    } catch (err) {
-      console.error('❌ [POST /api/usuarios] Error:', err);
-      return res.status(500).json({ status: 'error', mensaje: 'Error o lentitud al crear usuario en MySQL.' });
+      if (n.total >= 3) return error(res, 'Máximo de tres administradores activos.');
     }
-  });
-
-  router.put('/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
-    const id = Number(req.params?.id);
-    const usuarioCedula = String(req.body?.usuario_cedula || req.body?.usuario || '').trim();
-    const correo = String(req.body?.correo || '').trim().toLowerCase();
-    const contrasena = String(req.body?.contrasena || req.body?.clave || '').trim();
-    const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
-    const activo = req.body?.activo !== undefined ? normalizarEntero(req.body.activo, 1) : 1;
-
-    if (!id || !usuarioCedula || !ROLES_VALIDOS.has(rol)) {
-      return res.status(400).json({ status: 'error', mensaje: 'ID, nombre de usuario o rol inválido.' });
-    }
-
-    try {
-      const [actualRows] = await conTimeout(pool.query('SELECT usuario_cedula, correo, contrasena FROM usuarios WHERE id = ? LIMIT 1', [id]), 12000);
-      if (!actualRows.length) return res.status(404).json({ status: 'error', mensaje: `No se encontró el usuario con ID ${id} en MySQL.` });
-
-      const correoFinal = correo || actualRows[0].correo || `${usuarioCedula.toLowerCase().replace(/\s+/g, '')}@gestor.local`;
-      const claveParaGuardar = contrasena
-        ? (esHashBcrypt(contrasena) ? contrasena : await hashearClaveParaBase(contrasena))
-        : actualRows[0].contrasena;
-
-      const [result] = await conTimeout(
-        pool.query('UPDATE usuarios SET usuario_cedula = ?, correo = ?, contrasena = ?, rol = ?, activo = ? WHERE id = ?', [usuarioCedula, correoFinal, claveParaGuardar, rol, activo, id]),
-        12000
+    const hash = pw ? await hashearClaveParaBase(pw) : null;
+    let uid = id;
+    if (edit) {
+      if (id === req.sesion.uid && (rol !== 'administrador' || !activo || pw))
+        return error(res, 'Para tu cuenta utiliza Cambiar contraseña.');
+      const updated = await transaction(async (db) => {
+        const [[old]] = await db.execute('SELECT usuario_cedula,rol,activo FROM usuarios WHERE id=? FOR UPDATE', [
+          id,
+        ]);
+        if (!old || old.usuario_cedula !== user) return false;
+        await db.execute(
+          'UPDATE usuarios SET rol=?,activo=?' +
+            (hash ? ',contrasena=?,debe_cambiar_clave=1' : '') +
+            ' WHERE id=?',
+          hash ? [rol, activo, hash, id] : [rol, activo, id],
+        );
+        if (hash || rol !== old.rol || activo !== old.activo)
+          await db.execute('DELETE FROM gd_sesiones WHERE uid=?', [id]);
+        return true;
+      });
+      if (!updated) return error(res, 'El identificador del propietario es permanente.');
+    } else {
+      const email = String(b.correo || user + '@gestor.local').toLowerCase();
+      if (!validEmail(email)) return error(res);
+      const [r] = await pool.execute(
+        'INSERT INTO usuarios(usuario_cedula,correo,contrasena,rol,activo,debe_cambiar_clave,contador_si) VALUES(?,?,?,?,?,1,0)',
+        [user, email, hash, rol, activo],
       );
-      if (!result || result.affectedRows === 0) return res.status(404).json({ status: 'error', mensaje: `No se encontró el usuario con ID ${id} en MySQL.` });
-
-      invalidarCacheSesionUsuario(actualRows[0].usuario_cedula);
-      invalidarCacheSesionUsuario(usuarioCedula);
-      await registrarAuditoria(req, 'USUARIO_ACTUALIZAR', usuarioCedula, `id=${id}, rol=${rol}, activo=${activo}`);
-      return res.status(200).json({ status: 'success', mensaje: 'Usuario y contraseña actualizados en MySQL correctamente.' });
-    } catch (err) {
-      console.error(`❌ [PUT /api/usuarios/${id}] Error:`, err.message);
-      return res.status(500).json({ status: 'error', mensaje: 'Falló la conexión o actualización en MySQL.' });
+      uid = r.insertId;
     }
+    await registrarAuditoria(req, edit ? 'USUARIO_ACTUALIZAR' : 'USUARIO_CREAR', String(uid), rol);
+    res.status(edit ? 200 : 201).json({ status: 'success', id: uid, usuario_cedula: user, activo, rol });
+  }
+  router.post('/usuarios', ...admin, guardar);
+  router.put('/usuarios/:id', ...admin, guardar);
+  router.delete('/usuarios/:id', ...admin, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id === req.sesion.uid)
+      return error(res, 'No se puede desactivar esta cuenta.');
+    await transaction(async (db) => {
+      await db.execute('UPDATE usuarios SET activo=0 WHERE id=?', [id]);
+      await db.execute('DELETE FROM gd_sesiones WHERE uid=?', [id]);
+    });
+    await registrarAuditoria(req, 'USUARIO_DESACTIVAR', String(id));
+    res.json({ status: 'success', mensaje: 'Cuenta desactivada. Se conserva la titularidad de los documentos.' });
   });
-
-  router.delete('/usuarios/:id', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
-    const id = Number(req.params?.id);
-    if (!id) return res.status(400).json({ status: 'error', mensaje: 'ID inválido.' });
-
+  router.post('/usuarios/registro', limitar('solicitudes', 5), async (req, res) => {
+    const correo = String(req.body?.correo || '')
+      .trim()
+      .toLowerCase();
+    const rol = req.body?.rol || 'usuario';
+    if (!validEmail(correo) || !['usuario', 'lector'].includes(rol)) return error(res);
+    if (!CORREO_ADMIN_DESTINO) return error(res, 'Registro por correo no configurado.', 503);
+    const token = randomToken(),
+      key = digest(token);
+    const user =
+      correo
+        .split('@')[0]
+        .replace(/[^a-z0-9._-]/g, '')
+        .slice(0, 30) || 'usuario';
+    await pool.execute('DELETE FROM gd_invitaciones WHERE correo=? AND vence<=UTC_TIMESTAMP()', [correo]);
     try {
-      const [targetRows] = await conTimeout(pool.query('SELECT usuario_cedula FROM usuarios WHERE id = ? LIMIT 1', [id]), 12000);
-      const [result] = await conTimeout(pool.query('DELETE FROM usuarios WHERE id = ?', [id]), 12000);
-      if (!result || result.affectedRows === 0) return res.status(404).json({ status: 'error', mensaje: 'Usuario no encontrado.' });
-      const eliminado = targetRows[0]?.usuario_cedula || '';
-      if (eliminado) invalidarCacheSesionUsuario(eliminado);
-      await registrarAuditoria(req, 'USUARIO_ELIMINAR', eliminado || String(id), `id=${id}`);
-      return res.status(200).json({ status: 'success', mensaje: 'Usuario eliminado correctamente.' });
-    } catch (err) {
-      console.error(`❌ [DELETE /api/usuarios/${id}] Error:`, err.message);
-      return res.status(500).json({ status: 'error', mensaje: 'Error al eliminar usuario en MySQL.' });
+      const [r] = await pool.execute(
+        "INSERT INTO gd_invitaciones(token,correo,usuario,rol,estado,vence) SELECT ?,?,?,?,'pendiente',UTC_TIMESTAMP()+INTERVAL 24 HOUR WHERE NOT EXISTS (SELECT 1 FROM usuarios WHERE correo=?)",
+        [key, correo, user, rol, correo],
+      );
+      if (!r.affectedRows) return res.json(pending);
+    } catch (e) {
+      if (e.code === 'ER_DUP_ENTRY') return res.json(pending);
+      throw e;
     }
+    const r = await mail.enviarCorreo(
+      CORREO_ADMIN_DESTINO,
+      'Solicitud de acceso',
+      correo +
+        ' solicita el rol ' +
+        rol +
+        '. Revisa la solicitud con tu cuenta de administrador en las próximas 24 horas.\n' +
+        FRONTEND_URL +
+        '/login.html#aprobarToken=' +
+        token,
+    );
+    if (!r.ok) {
+      await pool.execute('DELETE FROM gd_invitaciones WHERE token=?', [key]);
+      return error(res, 'No se pudo notificar al administrador. Inténtalo más tarde.', 503);
+    }
+    res.json(pending);
   });
-
-  router.post('/usuarios/registro', controlarRateLimitRegistro, async (req, res) => {
-    limpiarSolicitudesVencidas();
-    const correo = String(req.body?.correo || '').trim().toLowerCase();
-    const rol = String(req.body?.rol || 'usuario').trim().toLowerCase();
-    if (!correo || !['administrador', 'usuario', 'lector'].includes(rol)) {
-      return res.status(400).json({ status: 'error', mensaje: 'Datos de solicitud inválidos.' });
-    }
-
-    try {
-      const verificacion = await verificarCorreoExistente(correo);
-      if (!verificacion.existe) {
-        return res.status(400).json({ status: 'error', mensaje: `Correo no válido (${verificacion.motivo}). Corrígelo antes de solicitar acceso.` });
-      }
-      const [existeRows] = await conTimeout(pool.query('SELECT 1 FROM usuarios WHERE LOWER(correo) = LOWER(?) LIMIT 1', [correo]), 12000);
-      if (existeRows.length > 0) return res.status(409).json({ status: 'error', mensaje: 'Ya existe un usuario registrado con ese correo.' });
-
-      if (rol === 'administrador') {
-        const [adminRows] = await conTimeout(pool.query("SELECT 1 FROM usuarios WHERE rol = 'administrador' LIMIT ?", [MAX_ADMINISTRADORES]), 12000);
-        if (adminRows.length >= MAX_ADMINISTRADORES) return res.status(400).json({ status: 'error', mensaje: 'Ya se alcanzó el límite máximo de administradores.' });
-      }
-
-      const token = crypto.randomUUID();
-      const usuarioGenerado = await resolverUsuarioUnico(correo);
-      const contrasenaTemporal = generarContrasenaSistema();
-      const enlaceAprobacion = `${FRONTEND_URL}/login.html?aprobarToken=${encodeURIComponent(token)}`;
-      const ahora = Date.now();
-
-      SOLICITUDES_PENDIENTES.set(token, {
-        token, correo, rol, usuarioAsignado: usuarioGenerado, contrasenaTemporal, enlaceAprobacion,
-        estado: 'pendiente_aprobacion', creadoEn: ahora, expiraEn: ahora + TTL_SOLICITUD_MS,
-      });
-
-      const cuerpoAdmin =
-        `Nueva solicitud de acceso al Centro de Gestión Documental:\n\n` +
-        `Correo solicitante: ${correo}\nRol solicitado: ${rol}\nUsuario sugerido: ${usuarioGenerado}\n` +
-        `Contraseña temporal asignada: ${contrasenaTemporal}\n\nAprobar solicitud aquí:\n${enlaceAprobacion}\n`;
-
-      setImmediate(() => {
-        enviarCorreo(CORREO_ADMIN_DESTINO, `Nueva solicitud de acceso - ${rol}`, cuerpoAdmin).catch((err) => {
-          console.error('❌ [REGISTRO] Error enviando correo al admin:', err.message);
-        });
-      });
-
-      return res.status(200).json({
-        status: 'pending', token, usuarioAsignado: usuarioGenerado, contrasenaTemporal: censurarValor(),
-        rol, correo: censurarValor(), enlaceAprobacion, correoAdminEnviado: true, mensaje: 'Solicitud registrada para aprobación.',
-      });
-    } catch (err) {
-      console.error('❌ [REGISTRO] Error:', err.message);
-      return res.status(500).json({ status: 'error', mensaje: 'Error al procesar la solicitud.' });
-    }
+  router.post('/usuarios/solicitud', ...admin, async (req, res) => {
+    const [[row]] = await pool.execute(
+      "SELECT correo,rol,usuario AS usuarioAsignado FROM gd_invitaciones WHERE token=? AND estado='pendiente' AND vence>UTC_TIMESTAMP()",
+      [digest(String(req.body?.token))],
+    );
+    if (!row) return error(res, 'Solicitud no disponible.', 404);
+    res.json({ status: 'success', ...row });
   });
-
-  router.get('/usuarios/solicitud', exigirSesionEnBase, exigirRol(['administrador']), (req, res) => {
-    limpiarSolicitudesVencidas();
-    const token = String(req.query?.token || '').trim();
-    const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
-    if (!solicitud) return res.status(404).json({ status: 'error', mensaje: 'Solicitud no encontrada o ya aprobada.' });
-    return res.status(200).json({
-      status: 'success', estado: solicitud.estado || 'pendiente_aprobacion', correo: censurarValor(),
-      rol: solicitud.rol, usuarioAsignado: solicitud.usuarioAsignado || generarUsuarioDesdeCorreo(solicitud.correo),
-      contrasenaTemporal: censurarValor(), enlaceActivacion: solicitud.enlaceActivacion || '',
+  router.post('/usuarios/aprobar', ...admin, async (req, res) => {
+    const key = digest(String(req.body?.token));
+    const user = req.body?.usuario;
+    if (!validId(user)) return error(res);
+    const [[row]] = await pool.execute(
+      "SELECT correo,rol FROM gd_invitaciones WHERE token=? AND estado='pendiente' AND vence>UTC_TIMESTAMP()",
+      [key],
+    );
+    if (!row) return error(res, 'Solicitud no disponible.', 404);
+    const [[existing]] = await pool.execute('SELECT id FROM usuarios WHERE correo=? OR usuario_cedula=?', [
+      row.correo,
+      user,
+    ]);
+    if (existing) return error(res, 'Correo o usuario ya asignado.', 409);
+    const token = randomToken(),
+      next = digest(token);
+    const [r] = await pool.execute(
+      "UPDATE gd_invitaciones SET token=?,usuario=?,estado='aprobada',vence=UTC_TIMESTAMP()+INTERVAL 30 MINUTE WHERE token=? AND estado='pendiente' AND vence>UTC_TIMESTAMP()",
+      [next, user, key],
+    );
+    if (!r.affectedRows) return error(res, 'Solicitud no disponible.', 409);
+    const sent = await mail.enviarCorreo(
+      row.correo,
+      'Activa tu cuenta',
+      'Tu usuario es ' +
+        user +
+        '. Elige tu contraseña antes de 30 minutos.\n' +
+        FRONTEND_URL +
+        '/login.html#activarToken=' +
+        token,
+    );
+    if (!sent.ok) {
+      await pool.execute("UPDATE gd_invitaciones SET token=?,estado='pendiente' WHERE token=?", [key, next]);
+      return error(res, 'No se pudo enviar la invitación. Reintenta la aprobación.', 503);
+    }
+    await registrarAuditoria(req, 'SOLICITUD_APROBAR', user, row.rol);
+    res.json({ status: 'success', mensaje: 'Invitación enviada. Caduca en 30 minutos.' });
+  });
+  router.post('/usuarios/activar', limitar('activar', 10), async (req, res) => {
+    const key = digest(String(req.body?.token));
+    const pw = req.body?.nuevaClave;
+    if (!passwordOK(pw))
+      return error(
+        res,
+        'Elige una frase de 15 caracteres o más, hasta 72 bytes, con al menos cinco caracteres diferentes.',
+      );
+    const hash = await hashearClaveParaBase(pw);
+    const user = await transaction(async (db) => {
+      const [[row]] = await db.execute(
+        "SELECT usuario,correo,rol FROM gd_invitaciones WHERE token=? AND estado='aprobada' AND vence>UTC_TIMESTAMP() FOR UPDATE",
+        [key],
+      );
+      if (!row || !['usuario', 'lector'].includes(row.rol)) return null;
+      await db.execute(
+        'INSERT INTO usuarios(usuario_cedula,correo,contrasena,rol,activo,debe_cambiar_clave,contador_si) VALUES(?,?,?,?,1,0,0)',
+        [row.usuario, row.correo, hash, row.rol],
+      );
+      await db.execute('DELETE FROM gd_invitaciones WHERE token=?', [key]);
+      return row.usuario;
+    });
+    if (!user) return error(res, 'Enlace vencido o ya utilizado.', 410);
+    await registrarAuditoria(req, 'CUENTA_ACTIVADA', user);
+    res.json({
+      status: 'success',
+      usuario: user,
+      mensaje: 'Cuenta activada. Inicia sesión con tu nueva contraseña.',
     });
   });
-
-  router.post('/usuarios/aprobar', exigirSesionEnBase, exigirRol(['administrador']), async (req, res) => {
-    limpiarSolicitudesVencidas();
-    const token = String(req.body?.token || '').trim();
-    const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
-    const usuarioAsignado = String(req.body?.usuario || solicitud?.usuarioAsignado || (solicitud ? generarUsuarioDesdeCorreo(solicitud.correo) : '')).trim();
-    if (!solicitud) return res.status(404).json({ status: 'error', mensaje: 'Solicitud no encontrada o ya procesada.' });
-    if (!usuarioAsignado) return res.status(400).json({ status: 'error', mensaje: 'Debe ingresar un nombre de usuario.' });
-
-    try {
-      const [correoRows] = await conTimeout(pool.query('SELECT 1 FROM usuarios WHERE LOWER(correo) = LOWER(?) LIMIT 1', [solicitud.correo]), 12000);
-      if (correoRows.length > 0) {
-        SOLICITUDES_PENDIENTES.delete(token);
-        return res.status(409).json({ status: 'error', mensaje: 'Ese correo ya fue registrado en MySQL.' });
-      }
-      const [userRows] = await conTimeout(pool.query('SELECT 1 FROM usuarios WHERE LOWER(usuario_cedula) = LOWER(?) LIMIT 1', [usuarioAsignado]), 12000);
-      if (userRows.length > 0) return res.status(409).json({ status: 'error', mensaje: 'Ese nombre de usuario ya está en uso.' });
-
-      const tokenActivacion = crypto.randomUUID();
-      const enlaceActivacion = `${FRONTEND_URL}/login.html?activarToken=${encodeURIComponent(tokenActivacion)}`;
-      const ahora = Date.now();
-      SOLICITUDES_PENDIENTES.delete(token);
-      SOLICITUDES_PENDIENTES.set(tokenActivacion, {
-        ...solicitud, token: tokenActivacion, usuarioAsignado, enlaceActivacion,
-        estado: 'esperando_activacion', aprobadoEn: ahora, expiraEn: ahora + TTL_SOLICITUD_MS,
-      });
-
-      const cuerpoUsuario =
-        `Tu solicitud de acceso al Centro de Gestión Documental ha sido aprobada.\n\n` +
-        `Usuario: ${usuarioAsignado}\nContraseña temporal: ${solicitud.contrasenaTemporal}\nRol asignado: ${solicitud.rol}\n\n` +
-        `Activa tu cuenta e ingresa desde este enlace:\n${enlaceActivacion}\n`;
-
-      setImmediate(() => {
-        enviarCorreo(solicitud.correo, 'Acceso aprobado - Centro de Gestión Documental', cuerpoUsuario).catch((err) => {
-          console.error('❌ [APROBAR] Error enviando correo al usuario:', err.message);
-        });
-      });
-
-      await registrarAuditoria(req, 'SOLICITUD_APROBAR', usuarioAsignado, `rol=${solicitud.rol}`);
-      return res.status(200).json({
-        status: 'success', usuario: usuarioAsignado, contrasenaTemporal: censurarValor(),
-        correo: censurarValor(), rol: solicitud.rol, tokenActivacion, enlaceActivacion, mensaje: 'Solicitud aprobada.',
-      });
-    } catch (err) {
-      console.error('❌ [APROBAR] Error:', err.message);
-      return res.status(500).json({ status: 'error', mensaje: 'Error al aprobar la solicitud.' });
-    }
-  });
-
-  router.post('/usuarios/activar', controlarRateLimitActivacion, async (req, res) => {
-    limpiarSolicitudesVencidas();
-    const token = String(req.body?.token || '').trim();
-    const solicitud = token ? SOLICITUDES_PENDIENTES.get(token) : null;
-    if (!solicitud || solicitud.estado !== 'esperando_activacion') {
-      registrarFalloActivacion(req.claveRateLimitActivacion);
-      return res.status(404).json({ status: 'error', mensaje: 'El enlace de activación no es válido o ya fue utilizado.' });
-    }
-
-    try {
-      const [correoRows] = await conTimeout(pool.query('SELECT 1 FROM usuarios WHERE LOWER(correo) = LOWER(?) LIMIT 1', [solicitud.correo]), 12000);
-      if (correoRows.length > 0) {
-        SOLICITUDES_PENDIENTES.delete(token);
-        return res.status(200).json({ status: 'success', usuario: solicitud.usuarioAsignado, correo: censurarValor(), rol: solicitud.rol, debeCambiarClave: true, mensaje: 'Cuenta ya activa en MySQL.' });
-      }
-      const hashTemporal = await hashearClaveParaBase(solicitud.contrasenaTemporal);
-      await conTimeout(
-        pool.query('INSERT INTO usuarios (usuario_cedula, correo, contrasena, rol, activo, debe_cambiar_clave, contador_si) VALUES (?, ?, ?, ?, 1, 1, 0)', [solicitud.usuarioAsignado, solicitud.correo, hashTemporal, solicitud.rol]),
-        12000
-      );
-      invalidarCacheSesionUsuario(solicitud.usuarioAsignado);
-      SOLICITUDES_PENDIENTES.delete(token);
-      INTENTOS_ACTIVACION.delete(req.claveRateLimitActivacion);
-      return res.status(200).json({ status: 'success', usuario: solicitud.usuarioAsignado, correo: censurarValor(), rol: solicitud.rol, debeCambiarClave: true, mensaje: 'Cuenta activada y guardada en MySQL correctamente.' });
-    } catch (err) {
-      console.error('❌ [ACTIVAR] Error:', err.message);
-      return res.status(500).json({ status: 'error', mensaje: 'Error al activar la cuenta.' });
-    }
-  });
-
   return router;
-}
-
-module.exports = crearUsuariosRouter;
+};

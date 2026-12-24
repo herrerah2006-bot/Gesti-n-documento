@@ -1,7 +1,7 @@
 .fondo-interactivo {
     position: fixed;
     inset: -120px;
-    background-image: url("https://itsanet.com/wp-content/uploads/2025/12/Dic-1.jpg");
+    background-image: radial-gradient(ellipse at 30% 20%, #2670de, transparent 55%), linear-gradient(125deg,#102957,#1749b3 55%,#062146);
     background-size: cover;
     background-position: center;
     z-index: -1;

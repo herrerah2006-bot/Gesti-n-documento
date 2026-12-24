@@ -53,3 +53,10 @@ En una ejecución adicional se verificó la conexión TLS a la base local con un
 - [OWASP · Recepción de archivos](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
 - [MySQL2 · TLS](https://sidorares.github.io/node-mysql2/docs/documentation/ssl)
 - [Vercel · Reescrituras](https://vercel.com/docs/routing/rewrites)
+<<<<<<< HEAD
+=======
+
+## Comprobación de la rama de Git
+
+Sobre la integración de la versión 2.0 con el cambio de reportes de `1cdda81` se revisó la sintaxis de los 56 archivos JS y CJS. Pasaron las 6 pruebas unitarias y las 8 de integración con MariaDB local. En la prueba de propiedad se verificaron también las fechas y horas devueltas por la API. Se ensayó la migración con un documento ficticio en una tabla sin fecha de creación y se confirmó que conservó el valor desconocido después de la actualización. Las comprobaciones de Chromium, TLS y dependencias descritas arriba corresponden a la entrega inicial de la versión 2.0.
+>>>>>>> origin/seguridad/gestor-documental-v2

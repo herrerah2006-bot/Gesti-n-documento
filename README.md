@@ -4,6 +4,17 @@
 
 Antes de compartir un enlace con documentos reales, revoca todas las credenciales reales del paquete anterior. Esto incluye la contraseña de aplicación de correo, el secreto del servicio de envío y la cuenta de base de datos del proyecto Java. Revisa también los accesos, el historial del repositorio, los archivos publicados y los respaldos con el responsable de infraestructura. Actualizar el código no revoca esas credenciales.
 
+<<<<<<< HEAD
+=======
+## Rama de seguridad
+
+Esta versión parte de `main` en `1cdda81`. El código activo de Node y la interfaz conservan sus rutas. Quedan fuera de la rama el proyecto Java anterior, el servicio de reenvío antiguo, las vistas duplicadas, archivos del editor, compilados y dependencias instaladas. Los commits anteriores siguen disponibles en el historial.
+
+La consulta de documentos devuelve la fecha y hora de registro con los nombres que utiliza la interfaz. La hora corresponde a la sesión de la base de datos. Si falta la columna `documentos.fecha_creacion`, la migración requiere permiso ALTER y conserva los registros históricos sin fecha. Verifica la zona horaria de la base antes de ingresar datos.
+
+Despliega juntos el servidor y la interfaz de esta rama. La API de informes devuelve JSON mediante HTTPS en producción y verifica sesión y permisos. Se omitió el formato de respuesta cifrado con una clave compartida con el navegador de la versión anterior. Si otro cliente dependía de ese formato, debe actualizarse antes del cambio.
+
+>>>>>>> origin/seguridad/gestor-documental-v2
 ## Inicio local en Windows o Linux
 
 Instala Node.js 24 y prepara una base MySQL 8 con InnoDB, o MariaDB 11.8, en un entorno aislado. El esquema debe existir. Para desarrollo puedes crear una base vacía llamada `gestor_test`, con un usuario propio y permisos de creación de tablas en ese esquema. Usa datos ficticios.
@@ -11,7 +22,11 @@ Instala Node.js 24 y prepara una base MySQL 8 con InnoDB, o MariaDB 11.8, en un 
 Desde la carpeta que contiene este archivo, abre una terminal y ejecuta los siguientes comandos.
 
 ```sh
+<<<<<<< HEAD
 cd backend-node
+=======
+cd gestordocumental/GestorDocumental/backend-node
+>>>>>>> origin/seguridad/gestor-documental-v2
 npm ci
 npm run local:init
 ```
@@ -32,7 +47,11 @@ Usa exactamente el origen de `FRONTEND_URL`. Abrir los HTML como archivos locale
 ## Si ya tienes una base de datos
 
 1. Conserva un respaldo restaurable y prepara una copia de pruebas. Detén las escrituras de versiones anteriores durante el cambio de versión.
+<<<<<<< HEAD
 2. Compara las tablas de negocio con `backend-node/sql/01_base.sql`. El ZIP original no incluye el esquema del proveedor. Verifica tipos, tamaños, valores de roles en minúsculas, usuario y correo únicos, fecha de turno única y contraseñas de al menos 60 caracteres de capacidad. Los nombres de usuario deben ser estables y compatibles con los propietarios de los documentos.
+=======
+2. Compara las tablas de negocio con `gestordocumental/GestorDocumental/backend-node/sql/01_base.sql`. El ZIP original no incluye el esquema del proveedor. Verifica tipos, tamaños, valores de roles en minúsculas, usuario y correo únicos, fecha de turno única y contraseñas de al menos 60 caracteres de capacidad. Los nombres de usuario deben ser estables y compatibles con los propietarios de los documentos.
+>>>>>>> origin/seguridad/gestor-documental-v2
 3. Ejecuta `npm run migrate` contra la copia. Crea las tablas faltantes sin borrar tablas ni reemplazar las existentes. No convierte esquemas distintos. El archivo `02_seguridad.sql` agrega las sesiones, la cola temporal, los límites, las invitaciones, el registro de TOTP usado, la auditoría y las vistas temporales.
 4. La aplicación acepta hashes bcrypt 2a y 2b. Si la migración informa cuentas antiguas, exige un restablecimiento seguro. Una cuenta administrativa con hash válido puede asignar una clave inicial nueva desde el panel. Si ningún administrador tiene un hash válido, el responsable de la base debe regularizar el acceso de una cuenta antes del corte. No habilites la comparación con texto plano.
 5. Comprueba que los usuarios antiguos puedan acceder a sus propios registros, que los totales coincidan y que el historial de turnos tenga el alcance acordado. Las sesiones e invitaciones del sistema anterior no se trasladan.
@@ -44,7 +63,11 @@ Si la validación falla, detén el despliegue y conserva los registros nuevos pa
 
 ### Servidor Node
 
+<<<<<<< HEAD
 Conserva juntas las carpetas `backend-node` y `frontend_web`. El directorio raíz del servicio debe ser el que contiene ambas carpetas. Si agregas la carpeta completa al repositorio, corresponde a `GestorDocumental`. Si subes su contenido, corresponde a la raíz del repositorio.
+=======
+Conserva juntas las carpetas `backend-node` y `frontend_web`. El directorio raíz del servicio debe ser el que contiene ambas carpetas. En esta rama usa `gestordocumental/GestorDocumental` como directorio raíz de Render.
+>>>>>>> origin/seguridad/gestor-documental-v2
 
 | Ajuste | Valor |
 | --- | --- |
@@ -84,7 +107,11 @@ Verifica la hora del servidor y del dispositivo. Cada código puede usarse una v
 
 ### Interfaz de Vercel
 
+<<<<<<< HEAD
 Configura como raíz de Vercel `frontend_web`, usa la configuración del archivo `vercel.json` y evita reemplazar el directorio de salida desde el panel. El comando `node preparar-proxy.cjs` crea `proxy-dist` con robots.txt. Las solicitudes de páginas, archivos y API pasan al servidor Node, donde se valida la sesión. No publiques el directorio completo como sitio estático.
+=======
+Configura como raíz de Vercel `gestordocumental/GestorDocumental/frontend_web`, usa la configuración del archivo `vercel.json` y evita reemplazar el directorio de salida desde el panel. El comando `node preparar-proxy.cjs` crea `proxy-dist` con robots.txt. Las solicitudes de páginas, archivos y API pasan al servidor Node, donde se valida la sesión. No publiques el directorio completo como sitio estático.
+>>>>>>> origin/seguridad/gestor-documental-v2
 
 **Verifica la dirección de destino de vercel.json antes del despliegue.** Se conservó el servicio de Render indicado en el proyecto original. Debe corresponder al backend autorizado que acabas de actualizar. Si el servicio cambia, modifica el destino. Configura la protección del dominio de pruebas y comprueba que las respuestas privadas no se almacenen en caché. Para despliegues previos utiliza un backend independiente que tenga configurada la URL exacta del entorno de pruebas.
 
