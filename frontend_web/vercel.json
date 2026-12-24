@@ -1,0 +1,10 @@
+{
+  "buildCommand": "node preparar-proxy.cjs",
+  "outputDirectory": "proxy-dist",
+  "rewrites": [
+    {
+      "source": "/:path*",
+      "destination": "https://gesti-n-documento.onrender.com/:path*"
+    }
+  ]
+}

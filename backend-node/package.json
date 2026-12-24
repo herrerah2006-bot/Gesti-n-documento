@@ -1,0 +1,39 @@
+{
+  "name": "backend-node",
+  "version": "2.0.0",
+  "description": "",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js",
+    "migrate": "node scripts/migrate.js",
+    "bootstrap": "node scripts/bootstrap.js",
+    "css": "tailwindcss -i tailwind.css -o ../frontend_web/public/css/tailwind.css --minify",
+    "test:db": "node --test tests/integracion.js",
+    "local:init": "node scripts/inicializar-local.js",
+    "verificar": "node scripts/preflight.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "dompurify": "^3.5.2",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "googleapis": "^190.0.0",
+    "mysql2": "3.27.0",
+    "otpauth": "9.6.0"
+  },
+  "allowScripts": {
+    "bcrypt@6.0.0": true
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="es" data-auth-checking="1">
+
+<head>
+    <meta charset="UTF-8">
+    <script src="/vendor/purify.js"></script>
+    <script src="/js/cliente-seguro.js"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Centro de Gestión Documental - Indexación</title>
+
+    <style>
+        html[data-auth-checking="1"] body {
+            display: none !important;
+        }
+    </style>
+
+    <script src="js/pagina-inicio-1.js"></script>
+
+    <link rel="stylesheet" href="public/css/tailwind.css">
+    
+    
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="public/css/base-madre.css">
+    <link rel="stylesheet" href="public/css/estilos.css">
+    <link rel="stylesheet" href="public/css/buttons.css">
+    <link rel="stylesheet" href="public/css/admin-usuarios.css">
+    <link rel="stylesheet" href="public/css/inicio.css">
+</head>
+
+<body class="bg-slate-100 h-screen flex flex-col overflow-hidden text-xs" style="display: none;">
+
+    <header class="bg-slate-800 text-white h-10 flex items-center justify-between px-6 shrink-0">
+        <div class="flex space-x-6">
+            <span class="font-bold text-white border-b-2 border-indigo-400 pb-0.5 cursor-pointer">Contratos</span>
+        </div>
+        <div class="flex items-center space-x-3">
+            <button id="btnAbrirCambiarClave" type="button"
+                class="bg-slate-700 hover:bg-slate-600 text-gray-200 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer">
+                Cambiar clave
+            </button>
+            <span id="headerUsuarioTexto" class="text-gray-300 text-[11px]"></span>
+            <span id="headerRolBadge"
+                class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-gray-200"></span>
+            <div id="headerInicialAvatar"
+                class="w-6 h-6 bg-indigo-600 rounded-full flex items-center justify-center font-bold text-xs"></div>
+        </div>
+    </header>
+
+    <div class="bg-white border-b border-gray-300 px-4 py-1.5 flex items-center justify-between text-[11px] shrink-0">
+        <div class="flex items-center gap-3 min-w-0">
+            <span class="font-bold text-slate-800 whitespace-nowrap">Indexar</span>
+            <div id="avisoRolIndex" class="text-gray-500 truncate"></div>
+        </div>
+        <div class="flex items-center gap-1.5 justify-end shrink-0">
+            <span id="btnIndexadoSuperior"
+                class="boton-estandar cursor-pointer inline-block text-center whitespace-nowrap shrink-0 px-2 py-0.5 text-[10px]">Indexar
+                (ok)</span>
+            <span id="btnImportar"
+                class="boton-estandar cursor-pointer inline-block text-center whitespace-nowrap shrink-0 px-2 py-0.5 text-[10px]">Importar
+                PDF</span>
+            <input type="file" id="inputArchivoPdf" accept=".pdf" multiple class="hidden" style="display: none;">
+            <button id="btnAdminHistorialIndex" type="button"
+                class="hidden bg-amber-600 text-white px-2 py-0.5 rounded text-[10px] font-medium hover:bg-amber-500 cursor-pointer whitespace-nowrap shrink-0">Historial</button>
+        </div>
+    </div>
+
+    <div class="gd-layout-indexar flex-1 overflow-hidden">
+
+        <aside class="gd-col-menu gd-scroll-suave">
+            <div id="nav-container"></div>
+            <div id="contenedorAdminLateral" class="gd-admin-footer"></div>
+        </aside>
+
+        <section class="gd-col-cola gd-scroll-suave">
+            <div class="bg-slate-900 text-white p-2 rounded-md mb-2">
+                <p class="font-bold text-[11px] mb-1">Documentos</p>
+                <div id="listaDocumentos" class="text-[10px] text-blue-300 space-y-1 gd-scroll-suave"></div>
+            </div>
+            <div
+                class="panel-contador text-[11px] flex items-center justify-between px-2 py-1.5 bg-slate-50 border border-slate-200 rounded">
+                <span>▶ NO: <span id="contadorNo">0</span></span>
+                <span class="text-blue-600 font-bold">▶ SI: <span id="contadorSi">0</span></span>
+            </div>
+        </section>
+
+        <main class="gd-col-visor gd-scroll-suave">
+            <div
+                class="bg-slate-900 text-white h-10 px-3 rounded-t flex items-center justify-between text-xs relative shrink-0">
+                <div class="flex items-center space-x-2 min-w-0">
+                    <span class="bg-blue-600 px-2 py-0.5 rounded font-bold text-[11px] shrink-0">Digitalteam
+                        VIEWER</span>
+                    <span id="nombreDocumentoVisor" class="truncate">Seleccione un documento</span>
+                </div>
+                <div class="flex items-center space-x-2 text-gray-300 shrink-0">
+                    <span id="btnAnterior" class="hover:bg-slate-700 px-1.5 py-0.5 rounded cursor-pointer">⟨</span>
+                    <span id="indicadorPagina" class="bg-slate-800 px-2 py-0.5 rounded text-white font-bold">1 /
+                        6</span>
+                    <span id="btnSiguiente" class="hover:bg-slate-700 px-1.5 py-0.5 rounded cursor-pointer">⟩</span>
+                    <span>|</span>
+                    <span>🔍 140</span>
+                    <span id="btnAjustar"
+                        class="bg-slate-800 px-2 py-0.5 rounded text-white cursor-pointer">Ajustar</span>
+                </div>
+                <div id="contenedorBarraCargaVisor"
+                    class="hidden absolute bottom-0 left-0 right-0 h-[3px] bg-slate-800 overflow-hidden">
+                    <div id="barraCargaVisor" class="h-full w-0 bg-emerald-400 transition-all duration-150"></div>
+                </div>
+            </div>
+
+            <div id="contenedorLienzoVisor"
+                class="relative flex-1 bg-slate-200 border border-t-0 border-slate-300 rounded-b flex items-center justify-center p-4 overflow-auto gd-scroll-suave">
+                <div id="estadoVacioVisor" class="bg-white shadow-xl border border-gray-300 p-6 max-w-xl w-full text-center rounded">
+                    <div class="border-2 border-dashed border-indigo-300 p-12 rounded bg-indigo-50/50">
+                        <p class="text-indigo-900 font-bold mb-1">Sin documento seleccionado</p>
+                        <p class="text-xs text-gray-500">Importe o seleccione un documento escaneado de la cola.</p>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <aside class="gd-col-metadata gd-scroll-suave">
+            <div
+                class="metadata-header bg-slate-900 text-white font-bold p-1.5 px-2.5 rounded text-[11px] flex items-center justify-between mb-2.5">
+                <span>Indexar documento</span>
+            </div>
+
+            <form id="formIndexacion" class="space-y-2 text-[11px]">
+                <div>
+                    <label class="block font-medium text-gray-700 mb-0.5">Fecha de Procesamiento:</label>
+                    <input type="date" id="fechaProceso" readonly class="gd-campo-input bg-gray-100 cursor-not-allowed">
+                </div>
+
+                <div>
+                    <label class="block font-medium text-gray-700 mb-0.5">Fecha de Contrato:</label>
+                    <input type="date" id="fechaContrato" value="" class="gd-campo-input">
+                </div>
+
+                <div class="grid grid-cols-2 gap-1.5">
+                    <div>
+                        <label class="block font-medium text-gray-700 mb-0.5 truncate">No. Distribuidor:</label>
+                        <input type="text" id="nroDistribuidor" value="" class="gd-campo-input font-mono">
+                    </div>
+
+                    <div>
+                        <label class="block font-medium text-gray-700 mb-0.5 truncate">No. Folio / Contrato:</label>
+                        <input type="text" id="nroContrato" value="" class="gd-campo-input font-mono">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block font-medium text-gray-700 mb-0.5">Nombre Cliente:</label>
+                    <input type="text" id="nombreCliente" value="" class="gd-campo-input">
+                </div>
+
+                <div>
+                    <label class="block font-medium text-gray-700 mb-0.5">Observaciones</label>
+                    <input type="text" id="obsHojas" value="" class="gd-campo-input">
+                </div>
+
+                <div>
+                    <label class="block font-medium text-gray-700 mb-0.5">Nombre Empresa:</label>
+                    <input type="text" id="nombreEmpresa" placeholder="Ingresar nombre..." class="gd-campo-input">
+                </div>
+
+                <div class="grid grid-cols-2 gap-1.5">
+                    <div>
+                        <label class="block font-medium text-gray-700 mb-0.5 truncate">Código Empresa:</label>
+                        <input type="text" id="codigoEmpresa" value="" class="gd-campo-input uppercase font-semibold">
+                    </div>
+
+                    <div>
+                        <label class="block font-medium text-gray-700 mb-0.5 truncate">Área Empresa:</label>
+                        <input type="text" id="areaEmpresa" value=""
+                            class="gd-campo-input font-medium focus:ring-1 focus:ring-blue-500">
+                    </div>
+                </div>
+
+                <div class="pt-2 border-t mt-2 space-y-1.5">
+                    <span id="btnIndexadoPanel" class="boton-estandar block text-center cursor-pointer">
+                        Contrato Indexado (ok)
+                    </span>
+                </div>
+            </form>
+        </aside>
+
+    </div>
+
+    <div id="overlayCargaDocumento"
+        style="display: none; position: fixed; inset: 0; z-index: 999999; background: rgba(15, 23, 42, 0.55); align-items: center; justify-content: center; padding: 16px;">
+        <div class="bg-white border border-slate-300 shadow-2xl rounded-lg px-6 py-5 w-full max-w-md text-center space-y-3">
+            <div class="text-xs font-bold text-slate-800">Cargando documentos...</div>
+            <div id="subtextoCargaDocumento" class="text-[11px] text-slate-500 truncate">0 de 0 documentos</div>
+            <div class="w-full h-3 bg-slate-200 rounded-full overflow-hidden border border-slate-300">
+                <div id="barraCargaCentralDoc" class="h-full w-0 bg-blue-600 transition-all duration-75"></div>
+            </div>
+            <div id="porcentajeCargaCentralDoc" class="text-sm font-bold text-blue-700 tabular-nums">0%</div>
+        </div>
+    </div>
+
+    <div id="modalCambioClaveApp" class="fixed inset-0 bg-black/60 hidden items-center justify-center z-50 px-4">
+        <div class="bg-white p-6 rounded-lg shadow-xl w-full max-w-sm border border-gray-200 text-xs">
+            <div class="flex items-center justify-between mb-3 border-b pb-2">
+                <div>
+                    <h2 id="tituloModalClaveApp" class="text-sm font-bold text-slate-800">Cambiar Contraseña</h2>
+                    <p id="subtituloModalClaveApp" class="text-[11px] text-gray-500 mt-0.5">Actualiza tu contraseña
+                        dentro del sistema.</p>
+                </div>
+                <button id="btnCerrarModalClaveApp" type="button"
+                    class="text-gray-400 hover:text-gray-700 text-sm cursor-pointer">✕</button>
+            </div>
+
+            <form id="formCambioClaveApp" class="space-y-3">
+                <div>
+                    <label class="block font-medium text-gray-700 mb-1">Nombre de usuario (no editable):</label>
+                    <input type="text" id="appCambioUsuario" disabled readonly
+                        class="w-full px-3 py-1.5 border border-gray-200 rounded bg-gray-100 text-gray-600 cursor-not-allowed">
+                </div>
+
+                <div>
+                    <label class="block font-medium text-gray-700 mb-1">Contraseña actual:</label>
+                    <input type="password" id="appCambioClaveActual" required placeholder="••••••••"
+                        class="w-full px-3 py-1.5 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+
+                <div>
+                    <label class="block font-medium text-gray-700 mb-1">Nueva contraseña:</label>
+                    <input type="password" id="appCambioClaveNueva" required placeholder="Mínimo 15 caracteres"
+                        class="w-full px-3 py-1.5 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+
+                <div>
+                    <label class="block font-medium text-gray-700 mb-1">Confirmar nueva contraseña:</label>
+                    <input type="password" id="appCambioClaveConfirmar" required
+                        placeholder="Repite la nueva contraseña"
+                        class="w-full px-3 py-1.5 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+
+                <div class="flex justify-end pt-2 border-t">
+                    <button type="submit" id="btnGuardarClaveApp"
+                        class="w-full px-4 py-2 bg-indigo-600 text-white rounded font-semibold hover:bg-indigo-500 cursor-pointer">
+                        Guardar Nueva Contraseña
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="modalHistorialIndex" class="fixed inset-0 bg-black/50 hidden items-center justify-center z-50 px-4">
+        <div
+            class="bg-white p-5 rounded-lg shadow-xl w-full max-w-2xl border border-gray-200 text-xs max-h-[80vh] flex flex-col">
+            <div class="flex items-center justify-between border-b pb-2 mb-3">
+                <h3 class="font-bold text-slate-800 text-sm">Historial de Borrados (Restaurar)</h3>
+                <button id="btnCerrarHistorialIndex" type="button"
+                    class="text-gray-400 hover:text-gray-700 cursor-pointer">✕</button>
+            </div>
+            <div id="listaHistorialIndex" class="overflow-y-auto flex-1 space-y-2 pr-1 gd-scroll-suave"></div>
+        </div>
+    </div>
+
+    <script src="js/pagina-inicio-2.js"></script>
+    <script src="js/seguridad-central.js"></script>
+    <script src="js/nav.js"></script>
+    <script src="js/indexamiento-storage.js"></script>
+    <script src="js/indexamiento-contadores.js"></script>
+    <script src="js/cola-envios.js"></script>
+    <script src="js/admin-usuarios.js"></script>
+    <script src="js/drive-import.js"></script>
+    <script src="js/indexamiento.js"></script>
+    <script src="js/envio-indexamiento.js"></script>
+    <script src="js/visor-pdf.js"></script>
+    <script src="js/estado-cola.js"></script>
+    
+    <script src="js/historial-borrados.js"></script>
+
+    <script src="js/pagina-inicio-3.js"></script>
+
+    <script src="js/pagina-inicio-4.js"></script>
+
+    <script src="js/pagina-inicio-5.js"></script>
+</body>
+
+</html>
